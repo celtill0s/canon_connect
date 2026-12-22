@@ -111,6 +111,9 @@ class Camera:
         finally:
             self.lib.gp_file_unref(target)
 
+    def delete(self, folder, name):
+        self.call("gp_camera_file_delete", self.camera, folder.encode(), os.fsencode(name), self.context)
+
 
 # --- Fichiers ---
 
@@ -123,19 +126,50 @@ def read_lines(path):
     return set(path.read_text().splitlines()) if path.exists() else set()
 
 
-def new_files(camera, journal, progress):
-    """Fichiers de l'appareil absents du journal : [(dossier, nom, taille, date, clé)]."""
-    # Sans ce journal, les photos jetées au tri reviendraient au branchement suivant.
-    done = read_lines(journal)
+def camera_files(camera, progress):
+    """Fichiers de l'appareil : [(dossier, nom, taille, date, clé du journal)]."""
     files = list(camera.files())
     result = []
     for i, (folder, name) in enumerate(files):
         progress(i, len(files))
         size, mtime = camera.info(folder, name)
-        key = f"{folder}/{name}|{size}|{mtime}"
-        if key not in done:
-            result.append((folder, name, size, mtime, key))
+        result.append((folder, name, size, mtime, f"{folder}/{name}|{size}|{mtime}"))
     return result
+
+
+def new_files(camera, journal, progress):
+    """Fichiers de l'appareil absents du journal."""
+    # Sans ce journal, les photos jetées au tri reviendraient au branchement suivant.
+    done = read_lines(journal)
+    return [f for f in camera_files(camera, progress) if f[4] not in done]
+
+
+def imported_files(camera, photos, progress):
+    """Fichiers de l'appareil déjà importés : (retrouvés dans photos, introuvables). Les autres sont ignorés."""
+    done = read_lines(photos / IMPORTED)
+    on_pc = set()
+    for folder, dirs, names in os.walk(photos):
+        dirs[:] = [d for d in dirs if d != "trash"]
+        # A.JPG_original : l'original, quand ExifTool a modifié A.JPG
+        on_pc |= {(n.removesuffix("_original"), Path(folder, n).lstat().st_size) for n in names}
+    found, missing = [], []
+    for f in camera_files(camera, progress):
+        if f[4] in done:
+            (found if (f[1], f[2]) in on_pc else missing).append(f)
+    return found, missing
+
+
+def delete_files(camera, files, deleted, refused, progress):
+    """Supprime files de l'appareil. Remplit deleted et refused, lisibles même après une annulation."""
+    for i, (folder, name, size, mtime, _) in enumerate(files):
+        progress(i, len(files))
+        try:
+            if camera.info(folder, name) != (size, mtime):  # carte changée entre-temps
+                raise CameraError("ce n'est plus le même fichier")
+            camera.delete(folder, name)
+            deleted.append(name)
+        except CameraError as e:
+            refused.append(f"{name} : {e}")
 
 
 def import_photos(camera, files, root, journal, progress):
@@ -1185,7 +1219,7 @@ def connect():
 
 
 def choose_folder(photos, start, title, status, accept, retry=False):
-    """Dossier choisi, "retry" pour rechercher l'appareil, ou None si annulé."""
+    """Dossier choisi, "retry" pour rechercher l'appareil, "clean" pour le vider, ou None si annulé."""
     # Boîte de Qt et non celle du bureau : même aspect dans Docker, et place pour l'état de l'appareil.
     dialog = QFileDialog(None, title, str(start))
     dialog.setStyleSheet(STYLE)
@@ -1204,12 +1238,15 @@ def choose_folder(photos, start, title, status, accept, retry=False):
         button = QPushButton("Rechercher l'appareil")
         button.clicked.connect(lambda: dialog.done(2))
         row.addWidget(button)
+        button = QPushButton("Supprimer de l'appareil…")
+        button.clicked.connect(lambda: dialog.done(3))
+        row.addWidget(button)
     grid = dialog.layout()
     grid.addLayout(row, grid.rowCount(), 0, 1, grid.columnCount())
     while True:
         result = dialog.exec()
-        if result == 2:
-            return "retry"
+        if result in (2, 3):
+            return "retry" if result == 2 else "clean"
         if result != QDialog.DialogCode.Accepted:
             return None
         folder = Path(dialog.selectedFiles()[0])
@@ -1258,6 +1295,48 @@ def run_import(photos):
     return dest, f"{count} fichier(s) importé(s) dans {dest}."
 
 
+def clean_camera(photos):
+    """Supprime de l'appareil des photos déjà importées, après confirmation. Renvoie l'état à afficher."""
+    deleted, refused = [], []
+    try:
+        camera = connect()
+        try:
+            found, missing = with_progress("Lecture de l'appareil…", lambda p: imported_files(camera, photos, p))
+        finally:
+            camera.close()
+        if not found and not missing:
+            return "Aucune photo déjà importée sur l'appareil : rien à supprimer."
+        box = QMessageBox(QMessageBox.Icon.Warning, "Supprimer de l'appareil",
+                          f"{len(found)} fichier(s) de l'appareil sont aussi dans {photos}.\n"
+                          f"{len(missing)} autre(s) ont été importé(s) mais n'y sont plus : jetés, ou rangés ailleurs.\n\n"
+                          "La suppression sur l'appareil est définitive. Les photos jamais importées ne sont pas touchées.")
+        safe = box.addButton(f"Supprimer les {len(found)} présents sur le PC",
+                             QMessageBox.ButtonRole.DestructiveRole) if found else None
+        every = box.addButton(f"Tout supprimer ({len(found) + len(missing)})",
+                              QMessageBox.ButtonRole.DestructiveRole) if missing else None
+        cancel = box.addButton("Annuler", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        if box.clickedButton() not in [b for b in (safe, every) if b]:
+            return "Rien n'a été supprimé de l'appareil."
+        files = found + missing if box.clickedButton() is every else found
+        camera = connect()  # rouvert : il a pu se mettre en veille pendant le choix
+        try:
+            with_progress("Suppression sur l'appareil…",
+                          lambda p: delete_files(camera, files, deleted, refused, p))
+        finally:
+            camera.close()
+    except Cancelled:
+        pass
+    except CameraError as e:
+        return f"Appareil non prêt ({e}). {len(deleted)} fichier(s) supprimé(s) de l'appareil."
+    if refused:
+        QMessageBox.warning(None, "Tri photos", f"{len(refused)} fichier(s) non supprimé(s) de l'appareil :\n"
+                            + "\n".join(refused[:20]))
+    return f"{len(deleted)} fichier(s) supprimé(s) de l'appareil."
+
+
 def show(app, window):
     window.showMaximized()
     app.setQuitOnLastWindowClosed(True)
@@ -1290,10 +1369,13 @@ def main():
             sort_new(app, root, root)
             return
         folder = "retry"
-        while folder == "retry":
-            dest, status = run_import(root)
-            if dest and not sort_new(app, dest, root):
-                return
+        while folder in ("retry", "clean"):
+            if folder == "clean":
+                status = clean_camera(root)
+            else:
+                dest, status = run_import(root)
+                if dest and not sort_new(app, dest, root):
+                    return
             folder = choose_folder(root, dest or root, "Quel dossier ouvrir ?", status, "Ouvrir", retry=True)
         if folder:
             show(app, Browser(scan_root(folder, root), folder, root))

@@ -435,9 +435,55 @@ def test_choose_folder(root):
 
     for action, expected in ((lambda d: d.accept(), root), (lambda d: d.reject(), None),
                              (click_first_and_open, root / "Bateau"),
-                             (lambda d: d.done(2), "retry")):
+                             (lambda d: d.done(2), "retry"), (lambda d: d.done(3), "clean")):
         tri.QTimer.singleShot(200, lambda: drive(action))
         assert tri.choose_folder(root, root, "Quel dossier ouvrir ?", "Aucun appareil prêt.", "Ouvrir", True) == expected
+
+
+def test_clean_camera(root):
+    data = {"A.JPG": b"aa", "A.CR3": b"raw", "GEO.JPG": b"avant", "JETE.JPG": b"jete", "NEUF.JPG": b"neuf",
+            "VERROU.JPG": b"v"}
+    camera = FakeCamera(dict(data))
+    camera.close = nothing
+
+    def delete(folder, name):
+        if name == "VERROU.JPG":
+            raise tri.CameraError("protégé")
+        del camera.data[name]
+    camera.delete = delete
+    (root / tri.IMPORTED).write_text("".join(f"{f[4]}\n" for f in tri.camera_files(camera, nothing) if f[1] != "NEUF.JPG"))
+    for name, content in (("V/JPG/A.JPG", b"aa"), ("V/CR3/A.CR3", b"raw"), ("V/JPG/GEO.JPG", b"apres geotag"),
+                          ("V/JPG/GEO.JPG_original", b"avant"), ("V/JPG/VERROU.JPG", b"v"),
+                          ("trash/JETE.JPG", b"jete"), ("V/JPG/NEUF.JPG", b"neuf")):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(content)
+    before = files(root)
+
+    def clean(button):
+        def click():
+            box = QApplication.activeModalWidget()
+            if len(sys.argv) > 1 and button == "Annuler":
+                box.grab().save(sys.argv[1].replace(".png", "-appareil.png"))
+            next(b for b in box.buttons() if b.text().startswith(button)).click()
+        with (mock.patch.object(tri, "connect", lambda: camera), mock.patch.object(QMessageBox, "warning") as warning):
+            wait = tri.QTimer()
+            wait.timeout.connect(lambda: isinstance(QApplication.activeModalWidget(), QMessageBox) and click())
+            wait.start(50)
+            status = tri.clean_camera(root)
+            wait.stop()
+        return status, warning.call_count
+
+    assert clean("Annuler") == ("Rien n'a été supprimé de l'appareil.", 0) and camera.data == data
+    # Présentes sur le PC seulement ; la photo protégée est signalée.
+    assert clean("Supprimer les 4 ") == ("3 fichier(s) supprimé(s) de l'appareil.", 1)
+    assert set(camera.data) == {"JETE.JPG", "NEUF.JPG", "VERROU.JPG"}
+    clean("Tout supprimer (2)")
+    assert set(camera.data) == {"NEUF.JPG", "VERROU.JPG"}  # jamais importée : gardée
+    assert files(root) == before  # rien ne change sur le PC
+    # Autre photo sous le même nom : refus.
+    changed, refused = [], []
+    tri.delete_files(camera, [("/DCIM", "NEUF.JPG", 99, 0, "")], changed, refused, nothing)
+    assert not changed and refused and "NEUF.JPG" in camera.data
 
 
 def test_docker_limit(root):
@@ -590,7 +636,7 @@ def test_progress():
 
 app = QApplication([])
 app.setQuitOnLastWindowClosed(False)
-for test in (test_import, test_run_import, test_docker_limit, test_browser, test_pairs, test_tab,
+for test in (test_import, test_run_import, test_clean_camera, test_docker_limit, test_browser, test_pairs, test_tab,
              test_rename, test_dates, test_reload, test_merge, test_merge_window, test_open_subfolder, test_choose_folder, test_main,
              test_sort, test_steps, test_unreadable, test_trash):
     with tempfile.TemporaryDirectory() as tmp:

@@ -2,7 +2,7 @@
 
 Importe les photos d'un appareil Canon sous KDE ou GNOME, les range et aide à choisir parmi les photos similaires.
 
-1. Les nouveaux fichiers sont copiés dans `JPG/`, `CR3/` et `MP4/`, puis par jour. Rien n'est supprimé sur l'appareil.
+1. Les nouveaux fichiers sont copiés dans `JPG/`, `CR3/` et `MP4/`, puis par jour. Rien n'est supprimé sur l'appareil, sauf avec « Supprimer de l'appareil… », qui demande confirmation et ne touche jamais une photo non importée.
 2. Une fenêtre propose le tri en deux étapes, avec zoom à 100 % : d'abord les photos similaires, puis toutes les autres.
 3. À la fin, après confirmation, les photos rejetées vont dans `trash/`, dans le dossier ouvert (ou celui choisi pour l'import), avec leur jumeau RAW. À vider soi-même.
 
