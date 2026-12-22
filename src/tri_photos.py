@@ -5,6 +5,8 @@ Usage : tri-photos DOSSIER (SANS_IMPORT=1 pour trier sans l'appareil)"""
 import ctypes as C
 import os
 import shutil
+import re
+import struct
 import subprocess
 import sys
 import threading
@@ -302,6 +304,39 @@ def update_seen(renamed):
             (base / SEEN).write_text("".join(f"{n}\n" for n in sorted(lines)))
 
 
+def taken(photo):
+    """Date de prise de vue EXIF, « AAAA:MM:JJ HH:MM:SS » à l'heure de l'appareil, ou None."""
+    try:
+        with photo.open("rb") as f:
+            data = f.read(262144)
+        mark = b"CMT2" if kind(photo) == "CR3" else b"Exif\0\0"  # bloc TIFF juste après
+        data = data[data.index(mark) + len(mark):]
+        order = {b"II": "<", b"MM": ">"}[data[:2]]
+
+        def tags(at):
+            count, = struct.unpack_from(order + "H", data, at)
+            entries = (struct.unpack_from(order + "HHII", data, at + 2 + 12 * i) for i in range(count))
+            return {tag: value for tag, _, _, value in entries}
+
+        found = tags(struct.unpack_from(order + "I", data, 4)[0])
+        if 0x9003 not in found:  # DateTimeOriginal, rangé dans le sous-bloc EXIF d'un JPG
+            found = tags(found[0x8769])
+        text = data[found[0x9003]:][:19].decode("ascii")
+        datetime.strptime(text, "%Y:%m:%d %H:%M:%S")
+        return text
+    except (OSError, ValueError, KeyError, struct.error):
+        return None
+
+
+def dated_name(folders, name):
+    """JJMMAAAA_name, d'après la photo la plus ancienne. Sans date EXIF, name reste tel quel."""
+    dates = [d for folder in folders for photo in scan(folder) for f in photo if (d := taken(f))]
+    if not dates:
+        return name
+    year, month, day = min(dates)[:10].split(":")
+    return f"{day}{month}{year}_{re.sub(r'^[0-9]{8}_(?=.)', '', name)}"
+
+
 def type_index(root, folder):
     """Position du premier dossier JPG/CR3/MP4 dans le chemin, ou None."""
     return next((i for i, d in enumerate(folder.relative_to(root).parts) if d.lower() in TWIN_NAMES), None)
@@ -313,7 +348,9 @@ def rename_folder(root, folder, name, photos):
     if folder != root and type_index(root, folder) is not None:
         return gather(root, [folder], name, photos)
     check_names([folder], name, photos)
-    target = folder.with_name(name)
+    target = folder.with_name(dated_name([folder], name))
+    if target == folder:
+        return folder, {}
     if target.exists():
         raise ValueError(f"Existe déjà : {target}")
     renamed = {folder: target}
@@ -333,6 +370,7 @@ def gather(root, folders, name, photos):
                 if a == b or a in b.parents or b in a.parents:
                     raise ValueError("Certains de ces dossiers sont déjà liés ou contenus l'un dans l'autre.")
     sources = [folder for group in groups for folder in group]
+    name = dated_name(sources, name)
     index = type_index(root, folders[0])
     if index is None:
         target = folders[0].with_name(name)
@@ -898,12 +936,13 @@ class Browser(QWidget):
 
     def rename(self):
         folder = self.folder()
-        name, accepted = QInputDialog.getText(self, "Renommer le dossier", "Nouveau nom (les photos iront dans nom/JPG, nom/CR3 et nom/MP4) :"
-                                              if type_index(self.root, folder) is not None else "Nouveau nom :",
-                                              text=folder.name)
+        label = "La date de la plus ancienne photo sera ajoutée devant.\nNouveau nom"
+        if type_index(self.root, folder) is not None:
+            label += " (les photos iront dans nom/JPG, nom/CR3 et nom/MP4)"
+        name, accepted = QInputDialog.getText(self, "Renommer le dossier", label + " :", text=folder.name)
         name = name.strip()
-        # Même nom accepté sous JPG/CR3/MP4 : cela suffit à passer à la structure nom/JPG, nom/CR3, nom/MP4.
-        if not accepted or (name == folder.name and type_index(self.root, folder) is None):
+        # Même nom accepté : cela suffit à ajouter la date, ou à passer à la structure nom/JPG, nom/CR3, nom/MP4.
+        if not accepted:
             return
         try:
             target, renamed = rename_folder(self.root, folder, name, self.main)
@@ -957,6 +996,7 @@ class Browser(QWidget):
         form.addRow("avec (cocher) :", others)
         form.addRow("Nom du dossier final :", name)
         form.addRow(QLabel("Résultat : nom/JPG, nom/CR3 et nom/MP4, sans sous-dossiers par jour.\n"
+                           "La date de la plus ancienne photo sera ajoutée devant le nom.\n"
                            "La fusion ne peut pas être annulée."))
         form.addRow(buttons)
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -1197,6 +1237,7 @@ def run_import(photos):
                              f"{len(files)} nouveau(x) fichier(s) sur l'appareil ({size:.1f} Go).", "Importer ici")
         if dest is None:
             return None, f"Import annulé : {len(files)} nouveau(x) fichier(s) restent sur l'appareil."
+        fresh = dest != photos and not (dest.exists() and any(dest.iterdir()))
         camera = connect()  # rouvert : il a pu se mettre en veille pendant le choix
     except CameraError as e:
         return None, (f"Aucun appareil prêt ({e}). S'il est branché : appuie à mi-course sur le déclencheur "
@@ -1209,6 +1250,11 @@ def run_import(photos):
     if refused:
         QMessageBox.warning(None, "Tri photos", f"{count} fichier(s) importé(s), {len(refused)} refusé(s) :\n"
                             + "\n".join(refused[:20]))
+    if fresh and count:  # nouveau dossier : même règle de nom qu'au renommage
+        try:
+            dest, _ = rename_folder(dest.parent, dest, dest.name, photos)
+        except ValueError as e:
+            QMessageBox.warning(None, "Tri photos", f"La date n'a pas été ajoutée au nom du dossier. {e}")
     return dest, f"{count} fichier(s) importé(s) dans {dest}."
 
 

@@ -214,6 +214,48 @@ def test_rename(root):
     window.close()
 
 
+def exif(when, order="<"):
+    """Bloc TIFF : IFD0 -> sous-bloc EXIF -> DateTimeOriginal."""
+    pack = tri.struct.pack
+    return ((b"II" if order == "<" else b"MM") + pack(order + "HI", 42, 8)
+            + pack(order + "HHHIII", 1, 0x8769, 4, 1, 26, 0)
+            + pack(order + "HHHIII", 1, 0x9003, 2, 20, 44, 0) + when.encode() + b"\0")
+
+
+def test_dates(root):
+    def photo(name, when, order="<"):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes((b"ftypcrx CMT2" if path.suffix == ".CR3" else b"\xff\xd8\xff\xe1..Exif\0\0") + exif(when, order))
+        return path
+
+    assert tri.taken(photo("x.JPG", "2026:12:05 02:51:27", ">")) == "2026:12:05 02:51:27"
+    assert tri.taken(photo("x.JPG", "0000:00:00 00:00:00")) is None
+    (root / "x.JPG").write_bytes(b"\xff\xd8Exif\0\0II")
+    assert tri.taken(root / "x.JPG") is None
+    (root / "x.JPG").unlink()
+    photo("V/JPG/1/A.JPG", "2026:12:01 10:00:00")
+    photo("V/CR3/1/OLD.CR3", "2025:12:31 10:00:00")  # RAW seul, année d'avant : le plus ancien
+    photo("V/JPG/2/B.JPG", "2026:11:30 10:00:00")
+    photo("V/trash/JPG/Z.JPG", "2020:01:01 10:00:00")  # jeté : ne compte pas
+    main = root / "main"
+    target, _ = tri.gather(root, [root / "V/JPG/1", root / "V/JPG/2"], "Kyoto", main)
+    assert target == root / "V/31122025_Kyoto"
+    assert tri.rename_folder(root, target, target.name, main) == (target, {})  # déjà daté : rien à faire
+    target, _ = tri.rename_folder(root, target, "01012000_Nara", main)  # date refaite, pas doublée
+    assert target == root / "V/31122025_Nara" and (target / "JPG/A.JPG").exists()
+    # Import dans un nouveau dossier, puis dans le même : daté une seule fois.
+    def fake_import(camera, files, dest, journal, progress):
+        photo(f"{dest.relative_to(root)}/JPG/20261201/N{len(list(dest.rglob('*.JPG')))}.JPG", "2026:12:01 10:00:00")
+        return 1, []
+    (root / "Nouveau").mkdir()
+    with (mock.patch.object(tri, "connect"), mock.patch.object(tri, "import_photos", fake_import),
+          mock.patch.object(tri, "new_files", return_value=[("", "N.JPG", 1, 0, "k")]),
+          mock.patch.object(tri, "choose_folder", side_effect=[root / "Nouveau", root / "V"])):
+        assert tri.run_import(root)[0] == root / "01122026_Nouveau"
+        assert tri.run_import(root)[0] == root / "V"  # dossier existant : nom inchangé
+
+
 def test_reload(root):
     (root / "A.JPG").write_bytes(b"x")
     window = tri.Browser(root, root, root)
@@ -549,7 +591,7 @@ def test_progress():
 app = QApplication([])
 app.setQuitOnLastWindowClosed(False)
 for test in (test_import, test_run_import, test_docker_limit, test_browser, test_pairs, test_tab,
-             test_rename, test_reload, test_merge, test_merge_window, test_open_subfolder, test_choose_folder, test_main,
+             test_rename, test_dates, test_reload, test_merge, test_merge_window, test_open_subfolder, test_choose_folder, test_main,
              test_sort, test_steps, test_unreadable, test_trash):
     with tempfile.TemporaryDirectory() as tmp:
         test(Path(tmp))
