@@ -39,7 +39,7 @@ Ubuntu ou Kubuntu 24.04 minimum (PyQt6 n'est pas dans les dépôts de 22.04).
 ./install.sh /chemin/vers/les/photos   # défaut : ~/Pictures/Canon
 ```
 
-L'installateur détecte le bureau (KDE ou GNOME) et indique le paquet à ajouter s'il en manque un.
+L'installateur détecte le bureau (GNOME, sinon KDE par défaut) et indique le paquet à ajouter s'il en manque un.
 Relancer `install.sh` en cas de changement de bureau.
 Ne pas déplacer ce dossier ensuite : `~/.local/bin/tri-photos` est un lien vers lui.
 

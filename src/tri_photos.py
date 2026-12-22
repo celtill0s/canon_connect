@@ -23,6 +23,7 @@ VIDEO = {"mp4", "mov", "crm"}
 IMPORTED = ".tri-photos-importes"
 SEEN = ".tri-photos-vus"
 IN_DOCKER = "TRI_PHOTOS_DOCKER" in os.environ
+GNOME = "GNOME" in os.environ.get("XDG_CURRENT_DESKTOP", "")  # sinon KDE
 # (écart maximal en secondes, bits différents admis sur 64), calibré sur 90 photos d'un R10
 SIMILAR = ((3, 26), (30, 18), (float("inf"), 10))
 
@@ -436,7 +437,9 @@ def connect():
             camera.close()
             box = QMessageBox(QMessageBox.Icon.Question, "Tri photos",
                               f"Appareil inaccessible : {e}.\nIl est peut-être en veille : appuie à mi-course sur le "
-                              "déclencheur, puis réessaie. Ferme aussi le gestionnaire de fichiers s'il l'affiche.")
+                              "déclencheur, puis réessaie.\n"
+                              + ("Éjecte-le aussi dans Fichiers, sans le débrancher." if GNOME
+                                 else "Ferme aussi Dolphin s'il l'affiche."))
             retry = box.addButton("Réessayer", QMessageBox.ButtonRole.AcceptRole)
             skip = box.addButton("Trier sans importer", QMessageBox.ButtonRole.ActionRole)
             box.addButton("Annuler", QMessageBox.ButtonRole.RejectRole)

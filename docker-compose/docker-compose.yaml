@@ -12,6 +12,7 @@ services:
     environment:
       QT_QPA_PLATFORM: wayland
       WAYLAND_DISPLAY: /tmp/wayland-0
+      XDG_CURRENT_DESKTOP: ${XDG_CURRENT_DESKTOP:-KDE}
     device_cgroup_rules: ["c 189:* rmw"]  # USB, y compris après une mise en veille de l'appareil
     volumes:
       - /dev/bus/usb:/dev/bus/usb

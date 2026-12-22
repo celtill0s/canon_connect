@@ -15,21 +15,7 @@ ln -sfn "$here/src/tri_photos.py" "$HOME/.local/bin/tri-photos"
 exec_line="Exec=\"$HOME/.local/bin/tri-photos\" \"$dest\""
 
 case "${XDG_CURRENT_DESKTOP:-}" in
-*KDE*)
-    mkdir -p "$data/solid/actions"
-    cat > "$data/solid/actions/tri-photos.desktop" <<END
-[Desktop Entry]
-X-KDE-Solid-Predicate=Camera.supportedDrivers == 'gphoto'
-Type=Service
-Actions=open;
-
-[Desktop Action open]
-$exec_line
-Icon=camera-photo
-Name=Importer et trier les photos
-END
-    echo "Bureau KDE : action ajoutée à la notification de branchement." ;;
-*)
+*GNOME*)
     # x-content/image-dcf : type que GNOME donne à un appareil photo branché.
     mkdir -p "$data/applications"
     cat > "$data/applications/tri-photos.desktop" <<END
@@ -44,6 +30,20 @@ END
     if command -v update-desktop-database >/dev/null; then
         update-desktop-database "$data/applications"
     fi
-    echo "Bureau ${XDG_CURRENT_DESKTOP:-inconnu} : lanceur ajouté au menu des applications." ;;
+    echo "Bureau GNOME : lanceur ajouté au menu des applications." ;;
+*)  # KDE, et par défaut
+    mkdir -p "$data/solid/actions"
+    cat > "$data/solid/actions/tri-photos.desktop" <<END
+[Desktop Entry]
+X-KDE-Solid-Predicate=Camera.supportedDrivers == 'gphoto'
+Type=Service
+Actions=open;
+
+[Desktop Action open]
+$exec_line
+Icon=camera-photo
+Name=Importer et trier les photos
+END
+    echo "Bureau KDE : action ajoutée à la notification de branchement." ;;
 esac
 echo "Photos importées dans : $dest"
