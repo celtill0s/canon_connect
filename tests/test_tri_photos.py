@@ -87,8 +87,22 @@ def test_sort(root):
     QApplication.processEvents()
     if len(sys.argv) > 1:
         window.grab().save(sys.argv[1])
+    window.toggle_compare()
     window.zoom()
+    QApplication.processEvents()
+    left, right = window.views[:2]
+    assert right.isVisible() and not window.views[2].isVisible()
+    assert not left.fitted and not right.fitted  # zoom synchronisé
+    assert abs(left.position()[0] - right.position()[0]) < 0.01
+    if len(sys.argv) > 1:
+        window.zoom()
+        QApplication.processEvents()
+        window.grab().save(sys.argv[1].replace(".png", "-comparer.png"))
+        window.zoom()
     window.zoom()
+    assert left.fitted and right.fitted
+    window.toggle_compare()
+    assert window.shown() == [window.group[1]] and not right.isVisible()
     trashed = []
     with (mock.patch.object(tri, "trash", lambda _, files: trashed.extend(files) or []),
           mock.patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No)):
@@ -99,6 +113,20 @@ def test_sort(root):
         window.go(1)
     assert {f.name for f in trashed} == {"A.JPG", "A.CR3"}
     assert tri.similar_groups(root, nothing) == ([], [])  # déjà trié : ne revient pas
+
+
+def test_unreadable(root):
+    good, bad = root / "jpg/1/A.JPG", root / "jpg/1/B.JPG"
+    draw(good, HOUSE)
+    bad.write_bytes(b"pas une image")
+    window = tri.Sorter(root, [[[good], [bad]]], [])
+    window.show()
+    window.toggle_compare()
+    window.zoom()
+    window.strip.setCurrentRow(1)
+    window.zoom()
+    window.finished = True
+    window.close()
 
 
 def test_trash(root):
@@ -137,7 +165,7 @@ def test_progress():
 
 app = QApplication([])
 app.setQuitOnLastWindowClosed(False)
-for test in (test_import, test_sort, test_trash):
+for test in (test_import, test_sort, test_unreadable, test_trash):
     with tempfile.TemporaryDirectory() as tmp:
         test(Path(tmp))
 test_alike()

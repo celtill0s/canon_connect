@@ -56,10 +56,13 @@ S'il est en veille, appuyer à mi-course sur le déclencheur, puis « Réessayer
 | Touche | Action |
 |---|---|
 | ← → | changer de photo |
+| C | comparer jusqu'à 4 photos côte à côte, zoom synchronisé |
+| Molette, glisser | zoomer, se déplacer |
+| F | plein écran (Échap pour sortir) |
 | Espace | garder / jeter |
 | S | garder seulement celle-ci |
 | T | tout jeter dans ce groupe (second appui : tout garder) |
-| Z | zoom 100 % |
+| Z ou double-clic | zoom 100 % |
 | Entrée / P | groupe suivant / précédent |
 
 Sous GNOME, les HEIC et les RAW sans JPG sont importés mais peuvent manquer au tri, faute de module pour les afficher.
