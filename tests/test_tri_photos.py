@@ -50,7 +50,7 @@ def test_import(root):
     camera = FakeCamera({"A.JPG": b"jpg", "A.CR3": b"raw", "V.MP4": b"video", "COUPE.CR3": b"incomplet"})
     count, refused = run(dest)
     assert count == 3 and len(refused) == 1
-    assert tree(dest) == {"JPG/A.JPG", "CR3/A.CR3", "video/V.MP4"}
+    assert tree(dest) == {"JPG/A.JPG", "CR3/A.CR3", "MP4/V.MP4"}
     next(dest.glob("JPG/*/A.JPG")).unlink()  # jetée au tri : ne doit pas revenir
     del camera.data["COUPE.CR3"]
     assert tri.new_files(camera, journal, nothing) == []  # même pour un autre dossier d'import
@@ -194,14 +194,17 @@ def test_rename(root):
             window.rename()
         return not warning.called
 
+    trip = photos / "Voyage"
     assert rename("20261205", "Kyoto")
-    assert (photos / "Voyage/JPG/Kyoto/A.JPG").exists() and (photos / "Voyage/CR3/Kyoto/A.CR3").exists()
-    assert window.folder() == photos / "Voyage/CR3/Kyoto" and len(window.shown[0]) == 2
-    assert window.rejected == {photos / "Voyage/JPG/Kyoto/A.JPG"}
-    assert tri.read_lines(photos / "Voyage" / tri.SEEN) == {"JPG/Kyoto/A.JPG", "JPG/20261206/B.JPG"}
-    for folder, name in (("Kyoto", "20261206"), ("Kyoto", "a/b"), ("Kyoto", "trash"), ("Kyoto", ""), ("JPG", "x")):
+    assert files(trip) - {tri.SEEN} == {"Kyoto/JPG/A.JPG", "Kyoto/CR3/A.CR3", "JPG/20261206/B.JPG"}
+    assert not (trip / "CR3").exists() and (trip / "JPG").exists()  # dossiers vides retirés
+    assert window.folder() == trip / "Kyoto" and len(window.shown[0]) == 2
+    assert window.rejected == {trip / "Kyoto/JPG/A.JPG"}
+    for folder, name in (("20261206", "Kyoto"), ("20261206", "a/b"), ("20261206", "trash"), ("20261206", ""),
+                         ("JPG", "x")):
         assert not rename(folder, name)
-    assert (photos / "Voyage/JPG/Kyoto/A.JPG").exists()
+    assert (trip / "JPG/20261206/B.JPG").exists()
+    assert rename("20261206", "20261206") and (trip / "20261206/JPG/B.JPG").exists()  # même nom : restructure
     assert rename("Voyage", "Japon 2026")  # dossier ouvert lui-même
     assert window.top == photos / "Japon 2026" and len(window.photos) == 2
     window.rejected.clear()
@@ -251,7 +254,7 @@ def test_merge(root):
             (root / name).write_text(name)
 
     def merge(a, b, name):
-        return tri.merge_folders(root, [root / a, root / b], name, root)
+        return tri.gather(root, [root / a, root / b], name, root)
 
     def refused(a, b, name):
         before = {f: (root / f).read_text() for f in files(root)}
@@ -262,43 +265,46 @@ def test_merge(root):
             return True
         return False
 
-    # Deux jours, dont un sans CR3 au départ : chaque côté va avec le sien.
-    reset("V/JPG/1/A.JPG", "V/JPG/2/B.JPG", "V/CR3/2/B.CR3", "V/CR3/2/B.xmp")
-    (root / "V" / tri.SEEN).write_text("JPG/1/A.JPG\nJPG/2/B.JPG\n")
-    merge("V/JPG/1", "V/JPG/2", "Kyoto")
-    assert files(root) == {"V/JPG/Kyoto/A.JPG", "V/JPG/Kyoto/B.JPG", "V/CR3/Kyoto/B.CR3", "V/CR3/Kyoto/B.xmp",
-                           f"V/{tri.SEEN}"}
-    assert tri.read_lines(root / "V" / tri.SEEN) == {"JPG/Kyoto/A.JPG", "JPG/Kyoto/B.JPG"}
-    assert not (root / "V/JPG/1").exists() and not (root / "V/CR3/2").exists()
+    # Deux jours, dont un sans CR3 au départ, une vidéo et un réglage.
+    reset("V/JPG/1/A.JPG", "V/JPG/2/B.JPG", "V/CR3/2/B.CR3", "V/CR3/2/B.xmp", "V/MP4/2/F.MP4", "V/JPG/3/C.JPG")
+    target, _ = merge("V/JPG/1", "V/JPG/2", "Kyoto")
+    assert target == root / "V/Kyoto"
+    assert files(root) == {"V/Kyoto/JPG/A.JPG", "V/Kyoto/JPG/B.JPG", "V/Kyoto/CR3/B.CR3", "V/Kyoto/CR3/B.xmp",
+                           "V/Kyoto/MP4/F.MP4", "V/JPG/3/C.JPG"}
+    assert (root / "V/Kyoto/CR3/B.CR3").read_text() == "V/CR3/2/B.CR3"
+    assert not (root / "V/JPG/1").exists() and not (root / "V/CR3").exists()
     # Même nom de photo : refus, même si un seul côté se recoupe (mauvaise paire sinon).
     reset("V/JPG/1/A.JPG", "V/JPG/2/A.JPG")
     assert refused("V/JPG/1", "V/JPG/2", "x")
     reset("V/JPG/1/A.JPG", "V/CR3/2/A.CR3")
     assert refused("V/JPG/1", "V/CR3/2", "x")
-    # Dossiers entiers, en gardant le nom du second ; les historiques de tri sont réunis.
-    reset("V1/JPG/1/A.JPG", "V2/JPG/1/B.JPG", "V2/JPG/3/C.JPG", "Autre/D.JPG")
+    # Dossiers entiers, en gardant le nom du second : anciens noms et sous-dossiers par jour disparaissent.
+    reset("V1/JPG/1/A.JPG", "V1/RAW/1/A.CR3", "V1/notes.txt", "V2/JPG/1/B.JPG", "V2/JPG/C.JPG", "V2/VIDEO/F.MP4",
+          "V2/D.JPG", "Autre/D.JPG")
     (root / "V1" / tri.SEEN).write_text("JPG/1/A.JPG\n")
-    (root / "V2" / tri.SEEN).write_text("JPG/1/B.JPG\n")
     merge("V1", "V2", "V2")
-    assert files(root) == {"V2/JPG/1/A.JPG", "V2/JPG/1/B.JPG", "V2/JPG/3/C.JPG", "Autre/D.JPG", f"V2/{tri.SEEN}"}
-    assert tri.read_lines(root / "V2" / tri.SEEN) == {"JPG/1/A.JPG", "JPG/1/B.JPG"}
+    assert files(root) == {"V2/JPG/A.JPG", "V2/CR3/A.CR3", "V2/JPG/B.JPG", "V2/JPG/C.JPG", "V2/JPG/D.JPG",
+                           "V2/MP4/F.MP4", "V2/notes.txt", "Autre/D.JPG"}
+    assert not (root / "V2/VIDEO").exists()
+    reset("V2/JPG/1/B.JPG", "V2/JPG/3/C.JPG", "Autre/D.JPG")
     for a, b, name in (("V2", "V2/JPG/1", "x"), ("V2", "V2", "x"), ("V2/JPG", "Autre", "x"), ("V2", "Autre", "trash"),
                        ("V2/JPG/1", "V2/JPG/3", "JPG")):
         assert refused(a, b, name)
     reset("V/JPG/1/A.JPG", "V/JPG/2/B.JPG", "V/JPG/3/C.JPG")
-    assert refused("V/JPG/1", "V/JPG/2", "3")  # troisième dossier déjà là
+    (root / "V/3").mkdir()
+    assert refused("V/JPG/1", "V/JPG/2", "3")  # nom déjà pris
     # Trois dossiers d'un coup ; un doublon entre le 2e et le 3e bloque tout.
     trio = [root / f"V/JPG/{i}" for i in "123"]
     reset("V/JPG/1/A.JPG", "V/JPG/2/B.JPG", "V/JPG/3/B.JPG")
     before = files(root)
     try:
-        tri.merge_folders(root, trio, "x", root)
+        tri.gather(root, trio, "x", root)
         raise AssertionError("doublon accepté")
     except ValueError:
         assert files(root) == before
     reset("V/JPG/1/A.JPG", "V/JPG/2/B.JPG", "V/JPG/3/C.JPG", "V/CR3/3/C.CR3")
-    tri.merge_folders(root, trio, "x", root)
-    assert files(root) == {"V/JPG/x/A.JPG", "V/JPG/x/B.JPG", "V/JPG/x/C.JPG", "V/CR3/x/C.CR3"}
+    tri.gather(root, trio, "x", root)
+    assert files(root) == {"V/x/JPG/A.JPG", "V/x/JPG/B.JPG", "V/x/JPG/C.JPG", "V/x/CR3/C.CR3"}
     reset("V/JPG/1/A.JPG", "V/JPG/2/B.JPG", "V/JPG/3/C.JPG")
     # Panne au milieu : tout revient en place.
     real, calls = Path.rename, []
@@ -338,10 +344,10 @@ def test_merge_window(root):
 
     tri.QTimer.singleShot(200, accept)
     window.merge()
-    assert files(root) == {f"V/{side}/Kyoto/{n}" for side, n in (
+    assert files(root) == {f"V/Kyoto/{side}/{n}" for side, n in (
         ("JPG", "A.JPG"), ("CR3", "A.CR3"), ("JPG", "B.JPG"), ("CR3", "B.CR3"))}
-    assert window.folder() == root / "V/CR3/Kyoto" and [len(p) for p in window.shown] == [2, 2]
-    assert window.rejected == {root / "V/JPG/Kyoto/A.JPG"}
+    assert window.folder() == root / "V/Kyoto" and [len(p) for p in window.shown] == [2, 2]
+    assert window.rejected == {root / "V/Kyoto/JPG/A.JPG"}
     menu = window.findChild(tri.QMenuBar).actions()[0].menu()
     texts = [a.text() for a in menu.actions()]
     assert "Renommer le dossier\tR" in texts and "Fusionner avec d'autres dossiers\tM" in texts

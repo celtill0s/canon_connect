@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Importe les photos d'un appareil, les range en JPG/CR3/video, puis ouvre une
+"""Importe les photos d'un appareil, les range en JPG/CR3/MP4, puis ouvre une
 fenêtre pour les trier. Demande ensuite quel dossier ouvrir. JPG et RAW jumeaux partent ensemble.
 Usage : tri-photos DOSSIER (SANS_IMPORT=1 pour trier sans l'appareil)"""
 import ctypes as C
@@ -115,7 +115,7 @@ class Camera:
 
 def kind(path):
     ext = Path(path).suffix[1:].lower()
-    return "CR3" if ext in RAW else "JPG" if ext in JPG else "video" if ext in VIDEO else "autres"
+    return "CR3" if ext in RAW else "JPG" if ext in JPG else "MP4" if ext in VIDEO else "autres"
 
 
 def read_lines(path):
@@ -239,7 +239,7 @@ def trash(root, files):
     return failed
 
 
-TWIN_NAMES = ("jpg", "raw", "cr3")
+TWIN_NAMES = ("jpg", "raw", "cr3", "mp4", "video")  # dossiers par type, anciens noms compris
 
 
 def place(folder, root):
@@ -273,7 +273,7 @@ def check_names(folders, name, photos):
         if folder == photos or folder in photos.parents:
             raise ValueError("Le dossier principal du programme ne peut être ni renommé ni fusionné ici.")
         if folder.name.lower() in TWIN_NAMES:
-            raise ValueError("Les dossiers JPG, CR3 et RAW gardent leur nom : il sert à relier les paires.")
+            raise ValueError("Les dossiers JPG, CR3 et MP4 gardent leur nom : il sert à relier les paires.")
     if not name or "/" in name or name.startswith(".") or name.lower() in (*TWIN_NAMES, "trash"):
         raise ValueError(f"Nom impossible : « {name} ».")
 
@@ -283,6 +283,8 @@ def move_all(moves):
     done = []
     try:
         for old, new in moves:
+            if new.exists():
+                raise FileExistsError(17, f"{new.name} existe déjà")
             new.parent.mkdir(parents=True, exist_ok=True)
             old.rename(new)
             done.append((old, new))
@@ -301,21 +303,29 @@ def update_seen(renamed):
             (base / SEEN).write_text("".join(f"{n}\n" for n in sorted(lines)))
 
 
+def type_index(root, folder):
+    """Position du premier dossier JPG/CR3/MP4 dans le chemin, ou None."""
+    return next((i for i, d in enumerate(folder.relative_to(root).parts) if d.lower() in TWIN_NAMES), None)
+
+
 def rename_folder(root, folder, name, photos):
-    """Renomme folder et ses jumeaux. Renvoie {ancien: nouveau}, ou lève ValueError."""
+    """Renomme folder. Un dossier rangé sous JPG, CR3 ou MP4 devient name/JPG, name/CR3, name/MP4.
+    Renvoie (nouveau dossier, {ancien: nouveau}), ou lève ValueError sans rien changer."""
+    if folder != root and type_index(root, folder) is not None:
+        return gather(root, [folder], name, photos)
     check_names([folder], name, photos)
-    renamed = {old: old.with_name(name) for old in twin_folders(root, folder)}
-    for new in renamed.values():
-        if new.exists():
-            raise ValueError(f"Existe déjà : {new}")
+    target = folder.with_name(name)
+    if target.exists():
+        raise ValueError(f"Existe déjà : {target}")
+    renamed = {folder: target}
     move_all(renamed.items())
     update_seen(renamed)
-    return renamed
+    return target, renamed
 
 
-def merge_folders(root, folders, name, photos):
-    """Réunit folders, avec leurs jumeaux, dans un dossier name à côté du premier.
-    Renvoie {ancien: nouveau}, ou lève ValueError sans rien changer."""
+def gather(root, folders, name, photos):
+    """Réunit folders, avec leurs jumeaux, dans name/JPG, name/CR3 et name/MP4.
+    Renvoie (nouveau dossier, {ancien: nouveau}), ou lève ValueError sans rien changer."""
     check_names(folders, name, photos)
     groups = [twin_folders(root, folder) for folder in folders]
     for one, other in combinations(groups, 2):
@@ -323,64 +333,48 @@ def merge_folders(root, folders, name, photos):
             for b in other:
                 if a == b or a in b.parents or b in a.parents:
                     raise ValueError("Certains de ces dossiers sont déjà liés ou contenus l'un dans l'autre.")
-    first, firsts = folders[0], groups[0]
+    sources = [folder for group in groups for folder in group]
+    index = type_index(root, folders[0])
+    if index is None:
+        target = folders[0].with_name(name)
+    else:  # Voyage/JPG/20261205 devient Voyage/name
+        target = root.joinpath(*folders[0].relative_to(root).parts[:index], name)
+    if target.exists() and target not in sources:
+        raise ValueError(f"Existe déjà : {target}")
 
-    def side(folder):
-        """(position, nom) du premier dossier JPG/CR3/RAW du chemin."""
-        return next(((i, d) for i, d in enumerate(folder.relative_to(root).parts) if d.lower() in TWIN_NAMES), None)
+    moves, state = {}, []
+    origins = {}  # nom de photo -> photos d'origine : une seule, sinon mauvaise paire
+    for source in sources:
+        found = [Path(folder, n) for folder, _, names in os.walk(source) for n in names]
+        for f in sorted(found, key=lambda f: kind(f) != "CR3"):  # A.xmp suit A.CR3 plutôt que A.JPG
+            if kind(f) != "autres":
+                for g in [f, *companions(f)]:
+                    moves.setdefault(g, target / kind(f) / g.name)
+                if kind(f) != "MP4":
+                    origins.setdefault(f.stem, set()).add(place(f.parent, root))
+        for f in found:
+            if f.name == SEEN:
+                state.append(f)
+            elif f not in moves:
+                moves[f] = target / f.relative_to(source)
+    mixed = sorted(stem for stem, places in origins.items() if len(places) > 1)
+    if mixed:
+        raise ValueError(f"{len(mixed)} photo(s) portent le même nom dans plusieurs dossiers "
+                         f"({', '.join(mixed[:5])}). Refusé pour ne rien écraser ni mélanger.")
+    if len(set(moves.values())) < len(moves):
+        raise ValueError("Des fichiers portent le même nom dans plusieurs dossiers. Refusé pour ne rien écraser.")
 
-    renamed = {a: a.with_name(name) for a in firsts}
-    for b in (folder for group in groups[1:] for folder in group):
-        target = first.with_name(name)
-        if side(b) and side(first):  # JPG/b va avec JPG/a, et CR3/b avec CR3/a ou RAW/a
-            is_jpg = side(b)[1].lower() == "jpg"
-            same = [a for a in firsts if (side(a)[1].lower() == "jpg") == is_jpg]
-            if same:
-                target = same[0].with_name(name)
-            else:
-                parts = list(target.relative_to(root).parts)
-                parts[side(first)[0]] = side(b)[1]
-                target = root.joinpath(*parts)
-        renamed[b] = target
-    for new in renamed.values():
-        if new.exists() and new not in renamed:
-            raise ValueError(f"Existe déjà : {new}")
-
-    moves, stems, seen = [], [set() for _ in groups], {}
-    for old, new in renamed.items():
-        for folder, _, names in os.walk(old):
-            for n in names:
-                source = Path(folder, n)
-                dest = new / source.relative_to(old)
-                if source == old / SEEN:
-                    seen.setdefault(new, []).append(source)
-                    continue
-                moves.append((source, dest))
-                if kind(n) in ("JPG", "CR3"):
-                    stems[next(i for i, g in enumerate(groups) if old in g)].add((place(dest.parent, root), dest.stem))
-    same_name = set().union(*(a & b for a, b in combinations(stems, 2)))
-    if same_name:
-        example = ", ".join(sorted(stem for _, stem in same_name)[:5])
-        raise ValueError(f"{len(same_name)} photo(s) portent le même nom dans plusieurs dossiers ({example}). "
-                         "Fusion refusée pour ne rien écraser ni mélanger.")
-    if len({dest for _, dest in moves}) < len(moves):
-        raise ValueError("Des fichiers portent le même nom dans plusieurs dossiers. Fusion refusée.")
-
-    move_all([(old, new) for old, new in moves if old != new])
-    for new, files in seen.items():
-        lines = set().union(*map(read_lines, files))
-        for f in files:
-            f.unlink()
-        (new / SEEN).write_text("".join(f"{n}\n" for n in sorted(lines)))
-    update_seen(renamed)
-    for old, new in renamed.items():
-        if old != new:
-            for folder, _, _ in os.walk(old, topdown=False):
+    move_all([(old, new) for old, new in moves.items() if old != new])
+    for f in state:  # historique de tri par jour : sans objet dans la nouvelle structure
+        f.unlink()
+    for source in sources:
+        for folder in [f for f, _, _ in os.walk(source, topdown=False)] + [source.parent]:
+            if folder != source.parent or folder.name.lower() in TWIN_NAMES:
                 try:
                     os.rmdir(folder)  # n'efface que les dossiers vides
                 except OSError:
                     pass
-    return renamed
+    return target, {**moves, **{source: target for source in sources}}
 
 
 def scan(root):
@@ -940,16 +934,19 @@ class Browser(QWidget):
 
     def rename(self):
         folder = self.folder()
-        name, accepted = QInputDialog.getText(self, "Renommer le dossier", "Nouveau nom :", text=folder.name)
+        name, accepted = QInputDialog.getText(self, "Renommer le dossier", "Nouveau nom (les photos iront dans nom/JPG, nom/CR3 et nom/MP4) :"
+                                              if type_index(self.root, folder) is not None else "Nouveau nom :",
+                                              text=folder.name)
         name = name.strip()
-        if not accepted or name == folder.name:
+        # Même nom accepté sous JPG/CR3/MP4 : cela suffit à passer à la structure nom/JPG, nom/CR3, nom/MP4.
+        if not accepted or (name == folder.name and type_index(self.root, folder) is None):
             return
         try:
-            renamed = rename_folder(self.root, folder, name, self.main)
+            target, renamed = rename_folder(self.root, folder, name, self.main)
         except ValueError as e:
             QMessageBox.warning(self, "Renommer le dossier", str(e))
             return
-        self.follow_folders(renamed, renamed[folder])
+        self.follow_folders(renamed, target)
 
     def mergeable(self, folder):
         """{nom affiché: dossier} fusionnable avec folder, sans répéter les jumeaux JPG/CR3."""
@@ -967,7 +964,7 @@ class Browser(QWidget):
         choices = self.mergeable(folder)
         if folder.name.lower() in TWIN_NAMES or folder == self.top or not choices:
             QMessageBox.warning(self, "Fusionner", "Sélectionne à gauche un sous-dossier à fusionner, autre que JPG, "
-                                "CR3 ou RAW. Il faut au moins deux sous-dossiers.")
+                                "CR3 ou MP4. Il faut au moins deux sous-dossiers.")
             return
         dialog = QDialog(self, windowTitle="Fusionner des dossiers")
         others, name = QListWidget(), QLineEdit(placeholderText="obligatoire")
@@ -995,20 +992,23 @@ class Browser(QWidget):
         form.addRow("Fusionner :", QLabel(folder.name))
         form.addRow("avec (cocher) :", others)
         form.addRow("Nom du dossier final :", name)
-        form.addRow(QLabel("Les dossiers JPG et CR3 correspondants suivent. La fusion ne peut pas être annulée."))
+        form.addRow(QLabel("Résultat : nom/JPG, nom/CR3 et nom/MP4, sans sous-dossiers par jour.\n"
+                           "La fusion ne peut pas être annulée."))
         form.addRow(buttons)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         try:
-            renamed = merge_folders(self.root, [folder, *checked()], name.text().strip(), self.main)
+            target, renamed = gather(self.root, [folder, *checked()], name.text().strip(), self.main)
         except ValueError as e:
             QMessageBox.warning(self, "Fusionner", str(e))
             return
-        self.follow_folders(renamed, renamed[folder])
+        self.follow_folders(renamed, target)
 
     def follow_folders(self, renamed, selected):
         """Met la fenêtre à jour après un renommage ou une fusion."""
         self.root, self.top = moved(self.root, renamed), moved(self.top, renamed)
+        if self.top != selected and self.top not in selected.parents:
+            self.top = selected.parent  # sorti du dossier ouvert : élargir la vue
         self.rejected = {moved(p, renamed) for p in self.rejected}
         self.rescan()
         self.fill_tree(selected)
