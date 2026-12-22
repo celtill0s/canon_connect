@@ -240,10 +240,10 @@ def test_dates(root):
     photo("V/trash/JPG/Z.JPG", "2020:01:01 10:00:00")  # jeté : ne compte pas
     main = root / "main"
     target, _ = tri.gather(root, [root / "V/JPG/1", root / "V/JPG/2"], "Kyoto", main)
-    assert target == root / "V/31122025_Kyoto"
+    assert target == root / "V/20251231_Kyoto"
     assert tri.rename_folder(root, target, target.name, main) == (target, {})  # déjà daté : rien à faire
     target, _ = tri.rename_folder(root, target, "01012000_Nara", main)  # date refaite, pas doublée
-    assert target == root / "V/31122025_Nara" and (target / "JPG/A.JPG").exists()
+    assert target == root / "V/20251231_Nara" and (target / "JPG/A.JPG").exists()
     # Import dans un nouveau dossier, puis dans le même : daté une seule fois.
     def fake_import(camera, files, dest, journal, progress):
         photo(f"{dest.relative_to(root)}/JPG/20261201/N{len(list(dest.rglob('*.JPG')))}.JPG", "2026:12:01 10:00:00")
@@ -252,7 +252,7 @@ def test_dates(root):
     with (mock.patch.object(tri, "connect"), mock.patch.object(tri, "import_photos", fake_import),
           mock.patch.object(tri, "new_files", return_value=[("", "N.JPG", 1, 0, "k")]),
           mock.patch.object(tri, "choose_folder", side_effect=[root / "Nouveau", root / "V"])):
-        assert tri.run_import(root)[0] == root / "01122026_Nouveau"
+        assert tri.run_import(root)[0] == root / "20261201_Nouveau"
         assert tri.run_import(root)[0] == root / "V"  # dossier existant : nom inchangé
 
 

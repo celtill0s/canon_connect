@@ -329,12 +329,12 @@ def taken(photo):
 
 
 def dated_name(folders, name):
-    """JJMMAAAA_name, d'après la photo la plus ancienne. Sans date EXIF, name reste tel quel."""
+    """AAAAMMJJ_name, d'après la photo la plus ancienne. Sans date EXIF, name reste tel quel."""
     dates = [d for folder in folders for photo in scan(folder) for f in photo if (d := taken(f))]
     if not dates:
         return name
-    year, month, day = min(dates)[:10].split(":")
-    return f"{day}{month}{year}_{re.sub(r'^[0-9]{8}_(?=.)', '', name)}"
+    day = min(dates)[:10].replace(":", "")
+    return name if name == day else f"{day}_{re.sub(r'^[0-9]{8}_(?=.)', '', name)}"
 
 
 def type_index(root, folder):
