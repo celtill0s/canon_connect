@@ -78,6 +78,10 @@ def test_sort(root):
     assert [[p[0].stem for p in g] for g in groups] == [["A", "B"]]
     window = tri.Sorter(root, groups, reviewed)
     window.show()
+    window.reject_all()
+    assert len(window.files_to_trash()) == 4
+    window.reject_all()
+    assert not window.files_to_trash()
     window.strip.setCurrentRow(1)
     window.keep_only()
     QApplication.processEvents()
@@ -97,13 +101,17 @@ def test_sort(root):
     assert tri.similar_groups(root, nothing) == ([], [])  # déjà trié : ne revient pas
 
 
-def test_docker_trash(root):
+def test_trash(root):
     photo = root / "raw/20261222/A.CR3"
     photo.parent.mkdir(parents=True)
     photo.write_bytes(b"raw")
-    with mock.patch.object(tri, "IN_DOCKER", True):
-        assert tri.trash(root, [photo]) == []
-    assert not photo.exists() and (root / "corbeille/raw/20261222/A.CR3").read_bytes() == b"raw"
+    assert tri.trash(root, [photo]) == []
+    moved = root / "trash/raw/20261222/A.CR3"
+    assert not photo.exists() and moved.read_bytes() == b"raw"
+    photo.write_bytes(b"autre")
+    assert tri.trash(root, [photo]) == [photo]  # ne rien écraser
+    assert moved.read_bytes() == b"raw" and photo.exists()
+    assert tri.photos_by_day(root) == {"20261222": {"A": [photo]}}  # trash n'est pas trié
 
 
 def test_alike():
@@ -129,7 +137,7 @@ def test_progress():
 
 app = QApplication([])
 app.setQuitOnLastWindowClosed(False)
-for test in (test_import, test_sort, test_docker_trash):
+for test in (test_import, test_sort, test_trash):
     with tempfile.TemporaryDirectory() as tmp:
         test(Path(tmp))
 test_alike()

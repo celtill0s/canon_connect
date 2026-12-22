@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
-from PyQt6.QtCore import QEventLoop, QFile, QSize, Qt, QTimer
+from PyQt6.QtCore import QEventLoop, QSize, Qt, QTimer
 from PyQt6.QtGui import QColor, QIcon, QImage, QImageReader, QKeySequence, QPainter, QPixmap, QShortcut
 from PyQt6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
                              QProgressDialog, QPushButton, QScrollArea, QVBoxLayout, QWidget)
@@ -22,7 +22,6 @@ JPG = {"jpg", "jpeg", "hif", "heic"}
 VIDEO = {"mp4", "mov", "crm"}
 IMPORTED = ".tri-photos-importes"
 SEEN = ".tri-photos-vus"
-IN_DOCKER = "TRI_PHOTOS_DOCKER" in os.environ
 GNOME = "GNOME" in os.environ.get("XDG_CURRENT_DESKTOP", "")  # sinon KDE
 # (écart maximal en secondes, bits différents admis sur 64), calibré sur 90 photos d'un R10
 SIMILAR = ((3, 26), (30, 18), (float("inf"), 10))
@@ -143,7 +142,7 @@ def import_photos(camera, root, progress):
             part.rename(dest)
             count += 1
         elif dest.stat().st_size != size:
-            refused.append(f"{name} : un autre fichier du même nom existe dans {dest.parent}")
+            refused.append(f"{name} : un autre fichier du même nom existe dans {dest.parent.relative_to(root)}")
             continue
         with (root / IMPORTED).open("a") as f:
             f.write(key + "\n")
@@ -211,16 +210,16 @@ def similar_groups(root, progress):
 
 
 def trash(root, files):
-    """Met à la corbeille. Renvoie les fichiers refusés."""
-    if not IN_DOCKER:
-        return [f for f in files if f.exists() and not QFile(str(f)).moveToTrash()]
-    # La corbeille du bureau est hors du conteneur : sous-dossier à vider soi-même.
+    """Déplace dans root/trash. Renvoie les fichiers refusés."""
+    failed = []
     for f in files:
-        if f.exists():
-            dest = root / "corbeille" / f.relative_to(root)
+        dest = root / "trash" / f.relative_to(root)
+        if dest.exists():  # ne rien écraser
+            failed.append(f)
+        elif f.exists():
             dest.parent.mkdir(parents=True, exist_ok=True)
             f.rename(dest)
-    return []
+    return failed
 
 
 # --- Fenêtre ---
@@ -296,6 +295,7 @@ class Sorter(QWidget):
         for text, key, action in (("Précédent (P)", "P", lambda: self.go(-1)),
                                   ("Garder / jeter (Espace)", "Space", self.toggle),
                                   ("Garder seulement celle-ci (S)", "S", self.keep_only),
+                                  ("Tout jeter (T)", "T", self.reject_all),
                                   ("Zoom 100 % (Z)", "Z", self.zoom),
                                   ("Groupe suivant (Entrée)", "Return", lambda: self.go(1))):
             button = QPushButton(text, focusPolicy=Qt.FocusPolicy.NoFocus)
@@ -382,6 +382,12 @@ class Sorter(QWidget):
         self.rejected.discard(chosen)
         self.refresh()
 
+    def reject_all(self):
+        """Jette tout le groupe ; un second appui garde tout."""
+        photos = {p[0] for p in self.group}
+        self.rejected = self.rejected - photos if photos <= self.rejected else self.rejected | photos
+        self.refresh()
+
     def go(self, step):
         if self.index + step == len(self.groups):
             self.finish()
@@ -395,13 +401,14 @@ class Sorter(QWidget):
     def finish(self):
         files = self.files_to_trash()
         if files and QMessageBox.question(
-                self, "Tri photos", f"Mettre à la corbeille {len(self.rejected)} photo(s), "
-                f"soit {len(files)} fichier(s) avec les RAW ?"
-                + (f"\n\nDossier : {self.root}/corbeille" if IN_DOCKER else "")) != QMessageBox.StandardButton.Yes:
+                self, "Tri photos", f"Jeter {len(self.rejected)} photo(s), "
+                f"soit {len(files)} fichier(s) avec les RAW ?\n\nIls iront dans : "
+                # Dans Docker, root vaut /photos : montrer le vrai dossier.
+                f"{os.environ.get('PHOTOS_DIR', self.root)}/trash") != QMessageBox.StandardButton.Yes:
             return
         failed = trash(self.root, files)
         if failed:
-            QMessageBox.warning(self, "Tri photos", "Non supprimés :\n" + "\n".join(map(str, failed[:20])))
+            QMessageBox.warning(self, "Tri photos", "Non déplacés, déjà présents dans trash :\n" + "\n".join(map(str, failed[:20])))
         else:
             mark_seen(self.root, self.reviewed)
         self.finished = True

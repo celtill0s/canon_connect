@@ -4,7 +4,7 @@ Importe les photos d'un appareil Canon sous KDE ou GNOME, les range et aide à c
 
 1. Les nouveaux fichiers sont copiés dans `jpg/`, `raw/` et `video/`, puis par jour. Rien n'est supprimé sur l'appareil.
 2. Une fenêtre montre chaque groupe de photos similaires d'un même jour, avec zoom à 100 %.
-3. À la fin, après confirmation, les photos rejetées vont à la corbeille avec leur jumeau RAW.
+3. À la fin, après confirmation, les photos rejetées vont dans `trash/`, dans le dossier des photos, avec leur jumeau RAW. À vider soi-même.
 
 Écrit en Python avec PyQt6 et `libgphoto2`. Ni digiKam ni ExifTool.
 
@@ -28,8 +28,7 @@ PHOTOS=/autre/dossier docker compose up --build
 La fenêtre s'ouvre sur le bureau. Le dossier des photos doit déjà exister ; on peut fixer `PHOTOS` dans un fichier `docker-compose/.env`.
 Si l'identifiant utilisateur n'est pas 1000, ajouter `PUID` et `PGID` (voir `id`).
 
-- Les photos rejetées vont dans `corbeille/`, dans le dossier des photos : à vider soi-même.
-- Sous GNOME, éjecter d'abord l'appareil dans Fichiers, sans le débrancher : le conteneur ne peut pas le faire.
+Sous GNOME, éjecter d'abord l'appareil dans Fichiers, sans le débrancher : le conteneur ne peut pas le faire.
 
 ## Sans Docker
 
@@ -59,6 +58,7 @@ S'il est en veille, appuyer à mi-course sur le déclencheur, puis « Réessayer
 | ← → | changer de photo |
 | Espace | garder / jeter |
 | S | garder seulement celle-ci |
+| T | tout jeter dans ce groupe (second appui : tout garder) |
 | Z | zoom 100 % |
 | Entrée / P | groupe suivant / précédent |
 
