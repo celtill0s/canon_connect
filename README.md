@@ -3,7 +3,7 @@
 Importe les photos d'un appareil Canon sous KDE ou GNOME, les range et aide à choisir parmi les photos similaires.
 
 1. Les nouveaux fichiers sont copiés dans `JPG/`, `CR3/` et `video/`, puis par jour. Rien n'est supprimé sur l'appareil.
-2. Une fenêtre montre chaque groupe de photos similaires d'un même jour, avec zoom à 100 %.
+2. Une fenêtre propose le tri en deux étapes, avec zoom à 100 % : d'abord les photos similaires, puis toutes les autres.
 3. À la fin, après confirmation, les photos rejetées vont dans `trash/`, dans le dossier des photos, avec leur jumeau RAW. À vider soi-même.
 
 Écrit en Python avec PyQt6 et `libgphoto2`. Ni digiKam ni ExifTool.
@@ -60,10 +60,13 @@ S'il est en veille, appuyer à mi-course sur le déclencheur, puis « Réessayer
 | Molette, glisser | zoomer, se déplacer |
 | F | plein écran (Échap pour sortir) |
 | Espace | garder / jeter |
-| S | garder seulement celle-ci |
+| S | garder seulement celle-ci (photos similaires) |
 | T | tout jeter dans ce groupe (second appui : tout garder) |
 | Z ou double-clic | zoom 100 % |
 | Entrée / P | groupe suivant / précédent |
+
+Pour trier un dossier déjà importé (contenant `JPG/` et `CR3/`) sans l'appareil : `SANS_IMPORT=1 tri-photos DOSSIER`,
+ou `SANS_IMPORT=1 PHOTOS=DOSSIER docker compose up`.
 
 Sous GNOME, les HEIC et les RAW sans JPG sont importés mais peuvent manquer au tri, faute de module pour les afficher.
 

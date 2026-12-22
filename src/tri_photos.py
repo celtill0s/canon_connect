@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Importe les photos d'un appareil, les range en JPG/CR3/video, puis ouvre une
 fenêtre pour choisir parmi les photos similaires. JPG et RAW jumeaux partent ensemble.
-Usage : tri-photos DOSSIER"""
+Usage : tri-photos DOSSIER (SANS_IMPORT=1 pour trier sans l'appareil)"""
 import ctypes as C
 import os
 import shutil
@@ -23,6 +23,7 @@ JPG = {"jpg", "jpeg", "hif", "heic"}
 VIDEO = {"mp4", "mov", "crm"}
 IMPORTED = ".tri-photos-importes"
 SEEN = ".tri-photos-vus"
+PAGE = 20  # photos non similaires affichées à la fois
 GNOME = "GNOME" in os.environ.get("XDG_CURRENT_DESKTOP", "")  # sinon KDE
 # (écart maximal en secondes, bits différents admis sur 64), calibré sur 90 photos d'un R10
 SIMILAR = ((3, 26), (30, 18), (float("inf"), 10))
@@ -184,8 +185,9 @@ def alike(a, b):
     return (a[0] ^ b[0]).bit_count() <= allowed
 
 
-def similar_groups(root, progress):
-    """Groupes de photos similaires d'un même jour, chaque photo étant [jpg, raw]."""
+def review_groups(root, progress):
+    """[(similaires ?, photos)] : étape 1, tous les groupes similaires ; étape 2, les autres photos.
+    Une photo est [jpg, raw]."""
     seen = read_lines(root / SEEN)
     days = [list(day.values()) for day in photos_by_day(root).values()
             if any(str(f[0].relative_to(root)) not in seen for f in day.values())]
@@ -206,7 +208,10 @@ def similar_groups(root, progress):
                         break
                 else:
                     groups.append({"last": current, "photos": [photo]})
-            result += [g["photos"] for g in groups if len(g["photos"]) > 1]
+            result += [(True, g["photos"]) for g in groups if len(g["photos"]) > 1]
+            others = [g["photos"][0] for g in groups if len(g["photos"]) == 1]
+            result += [(False, others[i:i + PAGE]) for i in range(0, len(others), PAGE)]
+    result.sort(key=lambda group: not group[0])  # tri stable : l'ordre des jours est gardé
     return result, [str(f[0].relative_to(root)) for day in days for f in day]
 
 
@@ -275,6 +280,7 @@ def with_progress(text, work):
 STYLE = """
 QWidget { background: #181818; color: #e6e6e6; font-size: 14px; }
 QPushButton { background: #303030; border: 1px solid #484848; border-radius: 6px; padding: 9px 12px; }
+QPushButton:disabled { color: #707070; }
 QPushButton:hover { background: #404040; }
 QPushButton:checked { background: #1f5f99; }
 QPushButton#reject { background: #7a2424; }
@@ -427,6 +433,10 @@ class Sorter(QWidget):
             if name == "compare":
                 button.setCheckable(True)
                 self.compare = button
+            if name == "only":
+                self.only = button
+            if name == "next":
+                self.next = button
         QShortcut(QKeySequence("Enter"), self, lambda: self.go(1))
         QShortcut(QKeySequence("Escape"), self, lambda: self.isFullScreen() and self.toggle_fullscreen())
         self.compare.clicked.disconnect()
@@ -442,7 +452,7 @@ class Sorter(QWidget):
 
     @property
     def group(self):
-        return self.groups[self.index]
+        return self.groups[self.index][1]
 
     def show_group(self):
         self.strip.blockSignals(True)
@@ -454,6 +464,14 @@ class Sorter(QWidget):
         self.strip.setCurrentRow(0)
         self.strip.blockSignals(False)
         self.strip.setFocus()
+        similar = self.groups[self.index][0]
+        self.only.setEnabled(similar)
+        if self.index + 1 == len(self.groups):
+            self.next.setText("Terminer (Entrée) ✔")
+        elif similar and not self.groups[self.index + 1][0]:
+            self.next.setText("Passer à l'étape 2 (Entrée) ▶")
+        else:
+            self.next.setText("Groupe suivant (Entrée) ▶")
         for view in self.views:  # nouveau groupe : revenir à la photo entière
             view.fit()
         self.show_photos()
@@ -497,7 +515,11 @@ class Sorter(QWidget):
             view.setStyleSheet(f"PhotoView {{ border: 3px solid {border}; }}")
         kept = sum(p[0] not in self.rejected for p in self.group)
         taken = datetime.fromtimestamp(current[0].stat().st_mtime).strftime("%d/%m/%Y %H:%M:%S")
-        self.title.setText(f"<b>Groupe {self.index + 1} / {len(self.groups)}</b> &nbsp;·&nbsp; {current[0].stem}"
+        similar = self.groups[self.index][0]
+        first = sum(s for s, _ in self.groups)  # nombre de groupes de l'étape 1
+        step, number, total = (("Étape 1 : doublons", self.index + 1, first) if similar else
+                               ("Étape 2 : autres photos", self.index + 1 - first, len(self.groups) - first))
+        self.title.setText(f"<b>{step}, groupe {number} / {total}</b> &nbsp;·&nbsp; {current[0].stem}"
                            f"{' + RAW' if len(current) > 1 else ''} &nbsp;·&nbsp; {taken} &nbsp;·&nbsp; "
                            f"{kept} gardée(s) sur {len(self.group)} &nbsp;·&nbsp; {len(self.rejected)} à jeter au total")
 
@@ -523,6 +545,8 @@ class Sorter(QWidget):
         self.refresh()
 
     def keep_only(self):
+        if not self.groups[self.index][0]:
+            return  # photos différentes : une seule touche jetterait toutes les autres
         chosen = self.group[self.strip.currentRow()][0]
         self.rejected |= {p[0] for p in self.group}
         self.rejected.discard(chosen)
@@ -542,7 +566,7 @@ class Sorter(QWidget):
             self.show_group()
 
     def files_to_trash(self):
-        return [f for g in self.groups for photo in g if photo[0] in self.rejected for f in photo]
+        return [f for _, g in self.groups for photo in g if photo[0] in self.rejected for f in photo]
 
     def finish(self):
         files = self.files_to_trash()
@@ -630,12 +654,13 @@ def main():
         # Ne pas créer le dossier : un disque non monté ferait importer au mauvais endroit.
         if not root.is_dir():
             raise OSError(f"Dossier absent : {root}")
-        run_import(root)
-        groups, reviewed = with_progress("Recherche des photos similaires…", lambda p: similar_groups(root, p))
+        if os.environ.get("SANS_IMPORT") != "1":
+            run_import(root)
+        groups, reviewed = with_progress("Analyse des photos…", lambda p: review_groups(root, p))
         if not groups:
             mark_seen(root, reviewed)
-            print("Terminé : aucune nouvelle photo similaire à trier.")
-            QMessageBox.information(None, "Tri photos", "Terminé : aucune nouvelle photo similaire à trier.")
+            print("Terminé : aucune nouvelle photo à trier.")
+            QMessageBox.information(None, "Tri photos", "Terminé : aucune nouvelle photo à trier.")
             return
         window = Sorter(root, groups, reviewed)
         window.showMaximized()

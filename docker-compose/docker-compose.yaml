@@ -14,6 +14,7 @@ services:
       WAYLAND_DISPLAY: /tmp/wayland-0
       XDG_CURRENT_DESKTOP: ${XDG_CURRENT_DESKTOP:-KDE}
       PHOTOS_DIR: ${PHOTOS:-${HOME}/Pictures/Photos}  # vrai chemin, pour l'affichage
+      SANS_IMPORT: ${SANS_IMPORT:-}  # 1 : trier sans l'appareil
     device_cgroup_rules: ["c 189:* rmw"]  # USB, y compris après une mise en veille de l'appareil
     volumes:
       - /dev/bus/usb:/dev/bus/usb

@@ -74,8 +74,8 @@ def test_sort(root):
     (root / "CR3/20261222").mkdir(parents=True)
     for name in ("A", "B", "C", "SEUL"):
         (root / f"CR3/20261222/{name}.CR3").write_bytes(b"raw")
-    groups, reviewed = tri.similar_groups(root, nothing)
-    assert [[p[0].stem for p in g] for g in groups] == [["A", "B"]]
+    groups, reviewed = tri.review_groups(root, nothing)
+    assert [(similar, [p[0].stem for p in g]) for similar, g in groups] == [(True, ["A", "B"]), (False, ["C"])]
     window = tri.Sorter(root, groups, reviewed)
     window.show()
     window.reject_all()
@@ -102,7 +102,20 @@ def test_sort(root):
     window.zoom()
     assert left.fitted and right.fitted
     window.toggle_compare()
+    assert "Étape 1" in window.title.text() and "étape 2" in window.next.text()
+    window.go(1)
+    assert "Étape 2" in window.title.text() and "Terminer" in window.next.text()
+    if len(sys.argv) > 1:
+        QApplication.processEvents()
+        window.grab().save(sys.argv[1].replace(".png", "-etape2.png"))
+    window.keep_only()  # sans effet hors des photos similaires
+    window.toggle()
+    assert {f.name for f in window.files_to_trash()} == {"A.JPG", "A.CR3", "C.JPG", "C.CR3"}
+    window.toggle()
+    window.go(-1)
+    window.strip.setCurrentRow(1)
     assert window.shown() == [window.group[1]] and not right.isVisible()
+    window.go(1)
     trashed = []
     with (mock.patch.object(tri, "trash", lambda _, files: trashed.extend(files) or []),
           mock.patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No)):
@@ -114,14 +127,23 @@ def test_sort(root):
         window.go(1)
     assert "2 fichier(s) déplacé(s)" in summary.call_args.args[2]
     assert {f.name for f in trashed} == {"A.JPG", "A.CR3"}
-    assert tri.similar_groups(root, nothing) == ([], [])  # déjà trié : ne revient pas
+    assert tri.review_groups(root, nothing) == ([], [])  # déjà trié : ne revient pas
+
+
+def test_steps(root):
+    for day, when in (("20261221", 1_700_000_000), ("20261222", 1_700_090_000)):
+        draw(root / f"JPG/{day}/A.JPG", HOUSE, when=when)
+        draw(root / f"JPG/{day}/B.JPG", HOUSE, 12, when=when)
+        draw(root / f"JPG/{day}/C.JPG", SEA, when=when + 600)
+    groups, _ = tri.review_groups(root, nothing)
+    assert [similar for similar, _ in groups] == [True, True, False, False]  # tous les doublons d'abord
 
 
 def test_unreadable(root):
     good, bad = root / "JPG/1/A.JPG", root / "JPG/1/B.JPG"
     draw(good, HOUSE)
     bad.write_bytes(b"pas une image")
-    window = tri.Sorter(root, [[[good], [bad]]], [])
+    window = tri.Sorter(root, [(True, [[good], [bad]])], [])
     window.show()
     window.toggle_compare()
     window.zoom()
@@ -167,7 +189,7 @@ def test_progress():
 
 app = QApplication([])
 app.setQuitOnLastWindowClosed(False)
-for test in (test_import, test_sort, test_unreadable, test_trash):
+for test in (test_import, test_sort, test_steps, test_unreadable, test_trash):
     with tempfile.TemporaryDirectory() as tmp:
         test(Path(tmp))
 test_alike()
