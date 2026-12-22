@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Importe les photos d'un appareil, les range en JPG/CR3/video, puis ouvre une
-fenêtre pour choisir parmi les photos similaires. JPG et RAW jumeaux partent ensemble.
+fenêtre pour les trier. Sans nouvelle photo, ouvre le dossier. JPG et RAW jumeaux partent ensemble.
 Usage : tri-photos DOSSIER (SANS_IMPORT=1 pour trier sans l'appareil)"""
 import ctypes as C
 import os
@@ -13,10 +13,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from PyQt6.QtCore import QEventLoop, QPointF, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QIcon, QImageIOHandler, QImageReader, QKeySequence, QPainter, QPixmap, QShortcut
+from PyQt6.QtGui import QColor, QIcon, QImage, QImageIOHandler, QImageReader, QKeySequence, QPainter, QPixmap, QShortcut
 from PyQt6.QtWidgets import (QApplication, QFrame, QGraphicsScene, QGraphicsView, QGridLayout, QHBoxLayout, QLabel,
-                             QListWidget, QListWidgetItem, QMessageBox, QProgressDialog, QPushButton, QVBoxLayout,
-                             QWidget)
+                             QListWidget, QListWidgetItem, QMessageBox, QProgressDialog, QPushButton, QSplitter,
+                             QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 RAW = {"cr3", "cr2", "crw", "dng", "nef", "arw", "raf", "orf", "rw2"}
 JPG = {"jpg", "jpeg", "hif", "heic"}
@@ -228,6 +228,33 @@ def trash(root, files):
     return failed
 
 
+def scan(root):
+    """Toutes les photos sous root, hors trash : [[jpg, raw] ou [fichier]], triées par chemin."""
+    groups = {}
+    for folder, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d != "trash" and not d.startswith(".")]
+        folder = Path(folder)
+        # Bateau/JPG/A.JPG et Bateau/RAW/A.CR3 sont la même photo.
+        place = tuple("*" if d.lower() in ("jpg", "raw", "cr3") else d for d in folder.relative_to(root).parts)
+        for name in names:
+            if kind(name) in ("JPG", "CR3") and not name.startswith("."):
+                groups.setdefault((place, Path(name).stem), []).append(folder / name)
+    photos = []
+    for files in groups.values():
+        files.sort(key=lambda f: (kind(f) != "JPG", str(f)))
+        if [kind(f) for f in files] == ["JPG", "CR3"]:
+            photos.append(files)
+        else:  # seul, ou jumeau ambigu : ne rien lier
+            photos += [[f] for f in files]
+    return sorted(photos, key=lambda photo: str(photo[0]))
+
+
+def companions(file):
+    """Réglages .xmp et sauvegardes ExifTool, qui suivent leur photo."""
+    names = (file.with_suffix(".xmp"), Path(f"{file}.xmp"), Path(f"{file}_original"))
+    return [f for f in names if f.exists()]
+
+
 # --- Fenêtre ---
 
 class Cancelled(Exception):
@@ -285,10 +312,31 @@ QPushButton:hover { background: #404040; }
 QPushButton:checked { background: #1f5f99; }
 QPushButton#reject { background: #7a2424; }
 QPushButton#next { background: #1f6b3a; }
-QListWidget { border: none; }
+QListWidget, QTreeWidget { border: none; }
+QTreeWidget::item { padding: 5px; }
+QTreeWidget::item:selected { background: #1f5f99; color: white; }
 QListWidget::item { padding: 4px; border-radius: 6px; }
 QListWidget::item:selected { background: #1f5f99; color: white; }
 """
+
+
+def discard(parent, root, photos):
+    """Déplace dans trash après confirmation. Renvoie les fichiers refusés, ou None si annulé."""
+    files = list(dict.fromkeys(f for photo in photos for main in photo for f in [main, *companions(main)]))
+    # Dans Docker, root vaut /photos : montrer le vrai dossier.
+    folder = f"{os.environ.get('PHOTOS_DIR', root)}/trash"
+    if files and QMessageBox.question(
+            parent, "Tri photos", f"Jeter {len(photos)} photo(s), soit {len(files)} fichier(s) avec les RAW ?"
+            f"\n\nIls iront dans : {folder}") != QMessageBox.StandardButton.Yes:
+        return None
+    failed = trash(root, files)
+    summary = f"Terminé : {len(files) - len(failed)} fichier(s) déplacé(s) dans {folder}"
+    if failed:
+        summary += (f"\n{len(failed)} non déplacé(s), déjà présent(s) dans trash :\n"
+                    + "\n".join(str(f.relative_to(root)) for f in failed[:20]))
+    print(summary)
+    QMessageBox.information(parent, "Tri photos", summary)
+    return failed
 
 
 class PhotoView(QGraphicsView):
@@ -565,26 +613,13 @@ class Sorter(QWidget):
             self.index += step
             self.show_group()
 
-    def files_to_trash(self):
-        return [f for _, g in self.groups for photo in g if photo[0] in self.rejected for f in photo]
-
     def finish(self):
-        files = self.files_to_trash()
-        # Dans Docker, root vaut /photos : montrer le vrai dossier.
-        folder = f"{os.environ.get('PHOTOS_DIR', self.root)}/trash"
-        if files and QMessageBox.question(
-                self, "Tri photos", f"Jeter {len(self.rejected)} photo(s), soit {len(files)} fichier(s) avec les RAW ?"
-                f"\n\nIls iront dans : {folder}") != QMessageBox.StandardButton.Yes:
+        photos = [photo for _, g in self.groups for photo in g if photo[0] in self.rejected]
+        failed = discard(self, self.root, photos)
+        if failed is None:
             return
-        failed = trash(self.root, files)
-        summary = f"Tri terminé : {len(files) - len(failed)} fichier(s) déplacé(s) dans {folder}"
-        if failed:
-            summary += (f"\n{len(failed)} non déplacé(s), déjà présent(s) dans trash :\n"
-                        + "\n".join(str(f.relative_to(self.root)) for f in failed[:20]))
-        else:
+        if not failed:
             mark_seen(self.root, self.reviewed)
-        print(summary)
-        QMessageBox.information(self, "Tri photos", summary)
         self.finished = True
         self.close()
 
@@ -593,6 +628,223 @@ class Sorter(QWidget):
                 self, "Tri photos", "Quitter sans rien jeter ? Tes choix seront perdus."
                 ) != QMessageBox.StandardButton.Yes:
             event.ignore()
+
+
+class Browser(QWidget):
+    """Dossiers à gauche, vignettes ou photo en grand à droite."""
+    loaded = pyqtSignal(int, str, QImage)
+
+    def __init__(self, root):
+        super().__init__()
+        self.root, self.photos, self.rejected = root, scan(root), set()
+        self.shown, self.wanted, self.generation = [], set(), 0
+        self.pool = ThreadPoolExecutor(4)
+        self.loaded.connect(self.set_thumbnail)
+        self.setWindowTitle("Mes photos")
+        self.setStyleSheet(STYLE)
+        self.resize(1300, 900)
+
+        self.title = QLabel()
+        self.tree = QTreeWidget(headerHidden=True)
+        self.tree.currentItemChanged.connect(lambda item, _: item and self.open_folder())
+        self.grid = QListWidget(viewMode=QListWidget.ViewMode.IconMode, movement=QListWidget.Movement.Static,
+                                resizeMode=QListWidget.ResizeMode.Adjust, iconSize=QSize(200, 140),
+                                selectionMode=QListWidget.SelectionMode.ExtendedSelection)
+        self.grid.setGridSize(QSize(220, 180))
+        self.grid.setUniformItemSizes(True)
+        self.grid.itemDoubleClicked.connect(lambda _: self.toggle_view())
+        self.grid.currentRowChanged.connect(self.show_current)
+        self.grid.verticalScrollBar().valueChanged.connect(lambda _: self.load_visible())
+        self.view = PhotoView()
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.grid)
+        self.pages.addWidget(self.view)
+        splitter = QSplitter()
+        splitter.addWidget(self.tree)
+        splitter.addWidget(self.pages)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([280, 1020])
+
+        buttons = QHBoxLayout()
+        for name, text, key, action in (
+                ("previous", "◀ (←)", "Left", lambda: self.step(-1)),
+                ("following", "▶ (→)", "Right", lambda: self.step(1)),
+                ("big", "Voir en grand / vignettes (Entrée)", "Return", self.toggle_view),
+                ("zoom", "Zoom 100 % (Z)", "Z", self.zoom),
+                ("fullscreen", "Plein écran (F)", "F", self.toggle_fullscreen),
+                ("mark", "Garder / jeter (Espace)", "Space", self.toggle),
+                ("reject", "", "Delete", self.discard)):
+            button = QPushButton(text, objectName=name, focusPolicy=Qt.FocusPolicy.NoFocus)
+            button.clicked.connect(lambda _, action=action: action())
+            QShortcut(QKeySequence(key), self, action)
+            buttons.addWidget(button)
+        self.discard_button = button
+        QShortcut(QKeySequence("Enter"), self, self.toggle_view)
+        QShortcut(QKeySequence("Escape"), self, self.back)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 6, 8, 8)
+        layout.addWidget(self.title)
+        layout.addWidget(splitter, 1)
+        layout.addLayout(buttons)
+        self.fill_tree(root)
+
+    def fill_tree(self, selected):
+        counts = {self.root: 0}
+        for photo in self.photos:
+            for folder in {d for f in photo for d in f.parents if d == self.root or self.root in d.parents}:
+                counts[folder] = counts.get(folder, 0) + 1
+        self.tree.blockSignals(True)
+        self.tree.clear()
+        items = {}
+        for folder in sorted(counts):
+            name = folder.name if folder != self.root else Path(os.environ.get("PHOTOS_DIR", self.root)).name
+            item = QTreeWidgetItem([f"{name}  ({counts[folder]})"])
+            item.setData(0, Qt.ItemDataRole.UserRole, str(folder))
+            items[folder] = item
+            if folder == self.root:
+                self.tree.addTopLevelItem(item)
+            else:
+                items[folder.parent].addChild(item)
+        self.tree.expandToDepth(1)
+        while selected not in items:  # dossier vidé : remonter
+            selected = selected.parent
+        self.tree.setCurrentItem(items[selected])
+        self.tree.blockSignals(False)
+        self.open_folder()
+
+    def folder(self):
+        return Path(self.tree.currentItem().data(0, Qt.ItemDataRole.UserRole))
+
+    def open_folder(self, row=0):
+        folder = self.folder()
+        self.generation += 1  # ignorer les vignettes du dossier précédent encore en route
+        self.wanted.clear()
+        self.shown = [p for p in self.photos if any(folder in f.parents for f in p)]
+        self.grid.blockSignals(True)
+        self.grid.clear()
+        blank = QPixmap(200, 140)
+        blank.fill(QColor("#262626"))
+        for photo in self.shown:
+            item = QListWidgetItem(QIcon(blank), "")
+            item.setToolTip(" + ".join(str(f.relative_to(self.root)) for f in photo))
+            self.grid.addItem(item)
+        self.grid.setCurrentRow(min(row, len(self.shown) - 1))
+        self.grid.blockSignals(False)
+        self.pages.setCurrentWidget(self.grid)
+        self.refresh()
+        QTimer.singleShot(0, self.load_visible)
+
+    def load_visible(self):
+        """Ne charge que les vignettes à l'écran : un dossier peut contenir des milliers de photos."""
+        area = self.grid.viewport().rect()
+        for row in range(len(self.shown)):
+            if row not in self.wanted and area.intersects(self.grid.visualItemRect(self.grid.item(row))):
+                self.wanted.add(row)
+                self.pool.submit(self.load_thumbnail, self.generation, self.shown[row][0])
+
+    def load_thumbnail(self, generation, path):
+        if generation == self.generation:
+            self.loaded.emit(generation, str(path), load(path, 200))
+
+    def set_thumbnail(self, generation, path, image):
+        if generation != self.generation or image.isNull():
+            return
+        row = next(i for i, photo in enumerate(self.shown) if str(photo[0]) == path)
+        self.grid.item(row).setData(Qt.ItemDataRole.UserRole, QPixmap.fromImage(image))
+        self.refresh([row])
+
+    def refresh(self, rows=None):
+        for row in range(len(self.shown)) if rows is None else rows:
+            item, photo = self.grid.item(row), self.shown[row]
+            rejected = photo[0] in self.rejected
+            item.setText(("JETÉE " if rejected else "") + photo[0].stem + (" + RAW" if len(photo) > 1 else ""))
+            pixmap = item.data(Qt.ItemDataRole.UserRole)
+            if pixmap:
+                pixmap = QPixmap(pixmap)
+                if rejected:
+                    painter = QPainter(pixmap)
+                    painter.fillRect(pixmap.rect(), QColor(160, 0, 0, 150))
+                    painter.end()
+                icon = QIcon(pixmap)
+                icon.addPixmap(pixmap, QIcon.Mode.Selected)
+                item.setIcon(icon)
+        row = self.grid.currentRow()
+        current = f" &nbsp;·&nbsp; {self.shown[row][0].relative_to(self.root)}" if row >= 0 else ""
+        self.title.setText(f"<b>{len(self.shown)} photo(s)</b>{current}")
+        self.view.badge.setVisible(row >= 0 and self.shown[row][0] in self.rejected)
+        self.discard_button.setText(f"Supprimer les {len(self.rejected)} marquée(s) (Suppr)")
+        self.discard_button.setEnabled(bool(self.rejected))
+
+    def show_current(self, _=None):
+        row = self.grid.currentRow()
+        if row >= 0 and self.pages.currentWidget() is self.view:
+            self.view.show_photo(self.shown[row][0])
+        self.refresh([])
+
+    def step(self, step):
+        row = self.grid.currentRow() + step
+        if 0 <= row < len(self.shown):
+            self.grid.setCurrentRow(row)
+
+    def toggle_view(self):
+        if self.pages.currentWidget() is self.view:
+            self.pages.setCurrentWidget(self.grid)
+            self.grid.scrollToItem(self.grid.currentItem())
+            self.grid.setFocus()
+        elif self.grid.currentRow() >= 0:
+            self.pages.setCurrentWidget(self.view)
+            self.show_current()
+
+    def back(self):
+        if self.pages.currentWidget() is self.view:
+            self.toggle_view()
+        elif self.isFullScreen():
+            self.toggle_fullscreen()
+
+    def zoom(self):
+        if self.pages.currentWidget() is self.view:
+            self.view.toggle_full_size()
+
+    def toggle_fullscreen(self):
+        if self.isFullScreen():
+            self.showMaximized()
+        else:
+            self.showFullScreen()
+
+    def toggle(self):
+        """Marque la photo en grand, ou toutes les vignettes sélectionnées."""
+        if self.pages.currentWidget() is self.view:
+            rows = [self.grid.currentRow()]
+        else:
+            rows = [self.grid.row(item) for item in self.grid.selectedItems()]
+        chosen = {self.shown[row][0] for row in rows if row >= 0}
+        self.rejected = self.rejected - chosen if chosen <= self.rejected else self.rejected | chosen
+        self.refresh(rows)
+
+    def discard(self):
+        photos = [p for p in self.photos if p[0] in self.rejected]
+        if not photos or discard(self, self.root, photos) is None:
+            return
+        self.photos, self.rejected = scan(self.root), set()
+        row, folder = self.grid.currentRow(), self.folder()
+        self.fill_tree(folder)
+        if self.folder() == folder:
+            self.open_folder(row)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        QTimer.singleShot(0, self.load_visible)
+
+    def closeEvent(self, event):
+        if self.rejected and QMessageBox.question(
+                self, "Tri photos", f"Quitter sans supprimer les {len(self.rejected)} photo(s) marquée(s) ?"
+                ) != QMessageBox.StandardButton.Yes:
+            event.ignore()
+            return
+        self.generation += 1
+        self.shown = []  # plus aucune vignette à charger
+        self.pool.shutdown(wait=True, cancel_futures=True)
 
 
 def mark_seen(root, names):
@@ -607,7 +859,7 @@ def release_camera():
 
 
 def connect():
-    """Appareil prêt, ou None pour trier sans importer."""
+    """Appareil prêt, ou None pour ouvrir les photos déjà présentes."""
     while True:
         release_camera()
         camera = Camera()
@@ -622,7 +874,7 @@ def connect():
                               + ("Éjecte-le aussi dans Fichiers, sans le débrancher." if GNOME
                                  else "Ferme aussi Dolphin s'il l'affiche."))
             retry = box.addButton("Réessayer", QMessageBox.ButtonRole.AcceptRole)
-            skip = box.addButton("Trier sans importer", QMessageBox.ButtonRole.ActionRole)
+            skip = box.addButton("Ouvrir mes photos", QMessageBox.ButtonRole.ActionRole)
             box.addButton("Annuler", QMessageBox.ButtonRole.RejectRole)
             box.exec()
             if box.clickedButton() == skip:
@@ -632,9 +884,10 @@ def connect():
 
 
 def run_import(root):
+    """Renvoie False si l'utilisateur continue sans appareil."""
     camera = connect()
     if camera is None:
-        return
+        return False
     try:
         count, refused = with_progress("Import des photos…", lambda p: import_photos(camera, root, p))
     finally:
@@ -642,6 +895,7 @@ def run_import(root):
     if refused:
         QMessageBox.warning(None, "Tri photos", f"{count} fichier(s) importé(s), {len(refused)} refusé(s) :\n"
                             + "\n".join(refused[:20]))
+    return True
 
 
 def main():
@@ -654,15 +908,13 @@ def main():
         # Ne pas créer le dossier : un disque non monté ferait importer au mauvais endroit.
         if not root.is_dir():
             raise OSError(f"Dossier absent : {root}")
-        if os.environ.get("SANS_IMPORT") != "1":
-            run_import(root)
-        groups, reviewed = with_progress("Analyse des photos…", lambda p: review_groups(root, p))
-        if not groups:
-            mark_seen(root, reviewed)
-            print("Terminé : aucune nouvelle photo à trier.")
-            QMessageBox.information(None, "Tri photos", "Terminé : aucune nouvelle photo à trier.")
-            return
-        window = Sorter(root, groups, reviewed)
+        groups = []
+        if os.environ.get("SANS_IMPORT") == "1" or run_import(root):
+            groups, reviewed = with_progress("Analyse des photos…", lambda p: review_groups(root, p))
+        if groups:
+            window = Sorter(root, groups, reviewed)
+        else:  # rien de nouveau, ou pas d'appareil
+            window = Browser(root)
         window.showMaximized()
         app.setQuitOnLastWindowClosed(True)
         app.exec()

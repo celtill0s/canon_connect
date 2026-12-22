@@ -65,6 +65,10 @@ S'il est en veille, appuyer à mi-course sur le déclencheur, puis « Réessayer
 | Z ou double-clic | zoom 100 % |
 | Entrée / P | groupe suivant / précédent |
 
+S'il n'y a rien de nouveau à importer, ou sans appareil (bouton « Ouvrir mes photos »), le dossier des photos s'ouvre avec ses
+sous-dossiers : `Entrée` ou double-clic pour voir en grand, `Espace` pour marquer, `Suppr` pour déplacer les photos marquées dans `trash/`.
+Le JPG et le CR3 d'une même photo partent ensemble, avec leurs réglages `.xmp` ; un fichier sans jumeau part seul.
+
 Pour trier un dossier déjà importé (contenant `JPG/` et `CR3/`) sans l'appareil : `SANS_IMPORT=1 tri-photos DOSSIER`,
 ou `SANS_IMPORT=1 PHOTOS=DOSSIER docker compose up`.
 
