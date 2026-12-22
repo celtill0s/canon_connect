@@ -41,14 +41,14 @@ def test_import(root):
     camera = FakeCamera({"A.JPG": b"jpg", "A.CR3": b"raw", "V.MP4": b"video", "COUPE.CR3": b"incomplet"})
     count, refused = tri.import_photos(camera, root, nothing)
     assert count == 3 and len(refused) == 1
-    assert tree(root) == {"jpg/A.JPG", "raw/A.CR3", "video/V.MP4"}
-    next(root.glob("jpg/*/A.JPG")).unlink()  # jetée au tri : ne doit pas revenir
+    assert tree(root) == {"JPG/A.JPG", "CR3/A.CR3", "video/V.MP4"}
+    next(root.glob("JPG/*/A.JPG")).unlink()  # jetée au tri : ne doit pas revenir
     del camera.data["COUPE.CR3"]
     assert tri.import_photos(camera, root, nothing) == (0, [])
     camera.data["A.CR3"] = b"autre photo"  # même nom, autre contenu : ne rien écraser
     count, refused = tri.import_photos(camera, root, nothing)
     assert count == 0 and len(refused) == 1
-    assert next(root.glob("raw/*/A.CR3")).read_bytes() == b"raw"
+    assert next(root.glob("CR3/*/A.CR3")).read_bytes() == b"raw"
 
 
 def draw(path, shapes, shift=0, when=1_700_000_000):
@@ -68,12 +68,12 @@ SEA = [(0, 0, 1300, 200, "#f0d090"), (0, 400, 600, 400, "#103060"), (700, 300, 4
 
 
 def test_sort(root):
-    draw(root / "jpg/20261222/A.JPG", HOUSE)
-    draw(root / "jpg/20261222/B.JPG", HOUSE, 12)
-    draw(root / "jpg/20261222/C.JPG", SEA, when=1_700_000_600)
-    (root / "raw/20261222").mkdir(parents=True)
+    draw(root / "JPG/20261222/A.JPG", HOUSE)
+    draw(root / "JPG/20261222/B.JPG", HOUSE, 12)
+    draw(root / "JPG/20261222/C.JPG", SEA, when=1_700_000_600)
+    (root / "CR3/20261222").mkdir(parents=True)
     for name in ("A", "B", "C", "SEUL"):
-        (root / f"raw/20261222/{name}.CR3").write_bytes(b"raw")
+        (root / f"CR3/20261222/{name}.CR3").write_bytes(b"raw")
     groups, reviewed = tri.similar_groups(root, nothing)
     assert [[p[0].stem for p in g] for g in groups] == [["A", "B"]]
     window = tri.Sorter(root, groups, reviewed)
@@ -118,7 +118,7 @@ def test_sort(root):
 
 
 def test_unreadable(root):
-    good, bad = root / "jpg/1/A.JPG", root / "jpg/1/B.JPG"
+    good, bad = root / "JPG/1/A.JPG", root / "JPG/1/B.JPG"
     draw(good, HOUSE)
     bad.write_bytes(b"pas une image")
     window = tri.Sorter(root, [[[good], [bad]]], [])
@@ -132,11 +132,11 @@ def test_unreadable(root):
 
 
 def test_trash(root):
-    photo = root / "raw/20261222/A.CR3"
+    photo = root / "CR3/20261222/A.CR3"
     photo.parent.mkdir(parents=True)
     photo.write_bytes(b"raw")
     assert tri.trash(root, [photo]) == []
-    moved = root / "trash/raw/20261222/A.CR3"
+    moved = root / "trash/CR3/20261222/A.CR3"
     assert not photo.exists() and moved.read_bytes() == b"raw"
     photo.write_bytes(b"autre")
     assert tri.trash(root, [photo]) == [photo]  # ne rien écraser

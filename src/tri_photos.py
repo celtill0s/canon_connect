@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Importe les photos d'un appareil, les range en jpg/raw/video, puis ouvre une
+"""Importe les photos d'un appareil, les range en JPG/CR3/video, puis ouvre une
 fenêtre pour choisir parmi les photos similaires. JPG et RAW jumeaux partent ensemble.
 Usage : tri-photos DOSSIER"""
 import ctypes as C
@@ -111,7 +111,7 @@ class Camera:
 
 def kind(path):
     ext = Path(path).suffix[1:].lower()
-    return "raw" if ext in RAW else "jpg" if ext in JPG else "video" if ext in VIDEO else "autres"
+    return "CR3" if ext in RAW else "JPG" if ext in JPG else "video" if ext in VIDEO else "autres"
 
 
 def read_lines(path):
@@ -153,7 +153,7 @@ def import_photos(camera, root, progress):
 def photos_by_day(root):
     """{jour: {nom sans extension: [jpg et/ou raw]}}, le JPG en premier."""
     days = {}
-    for folder in ("jpg", "raw"):
+    for folder in ("JPG", "CR3"):
         for p in sorted((root / folder).glob("*/*")):
             if kind(p) == folder:
                 days.setdefault(p.parent.name, {}).setdefault(p.stem, []).append(p)
