@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Importe les photos, ouvre digiKam pour le tri, puis met à la corbeille
+le jumeau JPG/RAW de chaque photo supprimée. Autotest : tri-photos --test"""
+import configparser
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+RAW = {"cr3", "cr2", "crw", "dng", "nef", "arw", "raf", "orf", "rw2"}
+JPG = {"jpg", "jpeg", "hif", "heic"}
+RPD_CONF = Path.home() / ".config/Rapid Photo Downloader/Rapid Photo Downloader.conf"
+
+
+def walk(root):
+    def fail(error):
+        raise error  # dossier illisible : ses photos passeraient pour supprimées
+
+    for folder, dirs, names in os.walk(root, onerror=fail):
+        # Corbeilles de digiKam et du bureau : ces photos sont supprimées.
+        dirs[:] = [d for d in dirs if not d.startswith((".dtrash", ".Trash"))]
+        yield from (Path(folder, n) for n in names)
+
+
+def find_pairs(root):
+    """Paires (jpg, inode, raw, inode) ; jpg/20261222/A.JPG va avec cr3/20261222/A.CR3."""
+    groups = {}
+    for p in walk(root):
+        ext = p.suffix[1:].lower()
+        if ext in RAW | JPG:
+            parents = tuple(d for d in p.relative_to(root).parts[:-1] if d.lower() not in RAW | JPG)
+            groups.setdefault((parents, p.stem), ([], []))[ext in RAW].append(p)
+    return [(j[0], j[0].stat().st_ino, r[0], r[0].stat().st_ino)
+            for j, r in groups.values() if len(j) == len(r) == 1]
+
+
+def orphans(root, pairs):
+    """Fichiers restants dont le jumeau a été supprimé (ni renommé, ni déplacé)."""
+    files = list(walk(root))
+    paths = set(files)
+    by_inode = {p.stat().st_ino: p for p in files}
+    result = []
+    for jpg, jpg_ino, raw, raw_ino in pairs:
+        j = jpg if jpg in paths else by_inode.get(jpg_ino)
+        r = raw if raw in paths else by_inode.get(raw_ino)
+        if bool(j) != bool(r):
+            result.append(j or r)
+    return result
+
+
+def dialog(*args):
+    return subprocess.run(["kdialog", "--title", "Tri photos", *args]).returncode
+
+
+def main():
+    subprocess.run(["rapid-photo-downloader", "--auto-detect", "on",
+                    "--auto-download-startup", "on"], check=True)
+    conf = configparser.RawConfigParser(strict=False)
+    conf.read(RPD_CONF)
+    root = Path(conf["Rename"]["photo_download_folder"])
+    pairs = find_pairs(root)
+    subprocess.run(["digikam"], check=True)
+    todo = orphans(root, pairs)
+    if not todo:
+        return
+    names = "\n".join(str(p.relative_to(root)) for p in todo[:20])
+    if len(todo) > 20:
+        names += f"\n… et {len(todo) - 20} autres"
+    if dialog("--warningcontinuecancel",
+              f"{len(todo)} fichier(s) dont le jumeau JPG/RAW a été supprimé.\n"
+              f"Les mettre à la corbeille ?\n\n{names}") == 0:
+        for i in range(0, len(todo), 200):
+            subprocess.run(["gio", "trash", "--", *todo[i:i + 200]], check=True)
+
+
+def test():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for d in ("jpg/1", "cr3/1", "jpg/2", "cr3/2", ".dtrash/files"):
+            (root / d).mkdir(parents=True)
+        for n in "ABCDE":
+            (root / f"jpg/1/{n}.JPG").touch()
+            (root / f"cr3/1/{n}.CR3").touch()
+        (root / "jpg/2/A.JPG").touch()  # même nom, autre jour
+        (root / "cr3/2/A.CR3").touch()
+        (root / "cr3/1/SEUL.CR3").touch()  # RAW sans JPG : ne jamais toucher
+        pairs = find_pairs(root)
+        assert len(pairs) == 6
+        assert orphans(root, pairs) == []
+        (root / "jpg/1/A.JPG").rename(root / ".dtrash/files/A.JPG")  # suppression digiKam
+        (root / "cr3/1/B.CR3").unlink()
+        (root / "jpg/1/C.JPG").rename(root / "jpg/1/renommee.JPG")
+        (root / "jpg/1/D.JPG").unlink()
+        (root / "cr3/1/D.CR3").unlink()
+        assert set(orphans(root, pairs)) == {root / "cr3/1/A.CR3", root / "jpg/1/B.JPG"}
+    print("OK")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--test"]:
+        test()
+    else:
+        try:
+            main()
+        except (OSError, KeyError, subprocess.CalledProcessError) as e:
+            dialog("--error", f"Arrêt : {e!r}")
+            sys.exit(1)
