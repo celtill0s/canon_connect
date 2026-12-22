@@ -13,12 +13,11 @@ from datetime import datetime, timezone
 from itertools import combinations
 from pathlib import Path
 
-from PyQt6.QtCore import QEventLoop, QPoint, QPointF, QSize, Qt, QTimer, QUrl, pyqtSignal
-from PyQt6.QtDBus import QDBusConnection, QDBusMessage, QDBusUnixFileDescriptor
+from PyQt6.QtCore import QEventLoop, QPointF, QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QImage, QImageIOHandler, QImageReader, QKeySequence, QPainter, QPixmap, QShortcut
 from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
                              QGraphicsScene, QGraphicsView, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-                             QListWidget, QListWidgetItem, QMenu, QMenuBar, QMessageBox, QProgressDialog, QPushButton,
+                             QListWidget, QListWidgetItem, QMenuBar, QMessageBox, QProgressDialog, QPushButton,
                              QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 RAW = {"cr3", "cr2", "crw", "dng", "nef", "arw", "raf", "orf", "rw2"}
@@ -531,46 +530,10 @@ def options_menu(window, entries):
     window.layout().setMenuBar(bar)
 
 
-def open_with(parent, path):
-    """Fenêtre « Ouvrir avec… » du bureau (KDE ou GNOME), par le portail XDG."""
-    call = QDBusMessage.createMethodCall("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
-                                         "org.freedesktop.portal.OpenURI", "OpenFile")
-    try:
-        fd = os.open(path, os.O_RDWR)
-    except OSError as e:
-        QMessageBox.warning(parent, "Éditer la photo", f"{path.name} : {e.strerror}")
-        return
-    try:
-        call.setArguments(["", QDBusUnixFileDescriptor(fd), {"ask": True, "writable": True}])
-        reply = QDBusConnection.sessionBus().call(call, timeout=10000)
-    finally:
-        os.close(fd)  # QDBusUnixFileDescriptor garde sa propre copie
-    if reply.type() == QDBusMessage.MessageType.ErrorMessage:
-        QMessageBox.warning(parent, "Éditer la photo", "Impossible d'ouvrir une application du bureau"
-                            + (" depuis Docker. Lance le programme sans Docker (voir README)."
-                               if "PICTURES" in os.environ else f" : {reply.errorMessage()}"))
-
-
-def photo_menu(parent, photo, position):
-    """Menu du clic droit : le JPG et le RAW s'éditent séparément."""
-    menu = QMenu(parent)
-    for f in photo:
-        text = "Éditer la photo…" if len(photo) == 1 else f"Éditer le {f.suffix[1:].upper()}…"
-        menu.addAction(text).triggered.connect(lambda _, f=f: open_with(parent, f))
-    menu.exec(position)
-
-
-def list_menu(widget, photos, position):
-    row = widget.indexAt(position).row()
-    if row >= 0:
-        photo_menu(widget.window(), photos[row], widget.viewport().mapToGlobal(position))
-
-
 class PhotoView(QGraphicsView):
     """Une photo : molette pour zoomer, glisser pour se déplacer, double-clic pour 100 %."""
     selected = pyqtSignal()
     moved = pyqtSignal()
-    menu_wanted = pyqtSignal(QPoint)
 
     def __init__(self):
         super().__init__(frameShape=QFrame.Shape.NoFrame, focusPolicy=Qt.FocusPolicy.NoFocus,
@@ -660,9 +623,6 @@ class PhotoView(QGraphicsView):
         if event.buttons() & Qt.MouseButton.LeftButton and not self.fitted:
             self.moved.emit()
 
-    def contextMenuEvent(self, event):
-        self.menu_wanted.emit(event.globalPos())
-
     def mouseDoubleClickEvent(self, event):
         self.toggle_full_size()
 
@@ -689,15 +649,12 @@ class Sorter(QWidget):
             view.hide()
             view.selected.connect(lambda i=i: self.strip.setCurrentRow(self.first_shown() + i))
             view.moved.connect(lambda view=view: self.follow(view))
-            view.menu_wanted.connect(lambda at, i=i: photo_menu(self, self.shown()[i], at))
             grid.addWidget(view, i // 2, i % 2)
         self.strip = QListWidget(viewMode=QListWidget.ViewMode.IconMode, movement=QListWidget.Movement.Static,
                                  iconSize=QSize(150, 100))
         self.strip.setWrapping(False)
         self.strip.setFixedHeight(155)
         self.strip.currentRowChanged.connect(self.show_photos)
-        self.strip.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.strip.customContextMenuRequested.connect(lambda at: list_menu(self.strip, self.group, at))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 6, 8, 8)
@@ -714,7 +671,6 @@ class Sorter(QWidget):
             ("Comparer jusqu'à 4 photos", "C", ("C",), self.toggle_compare),
             ("Zoom 100 %", "Z ou double-clic", ("Z",), self.zoom),
             ("Zoomer, se déplacer", "Molette, glisser", (), None),
-            ("Éditer avec une application", "Clic droit", (), None),
             ("Plein écran", "F", ("F",), self.toggle_fullscreen),
             ("Quitter le plein écran", "Échap", ("Escape",),
              lambda: self.isFullScreen() and self.toggle_fullscreen())))
@@ -879,10 +835,7 @@ class Browser(QWidget):
         self.grid.itemDoubleClicked.connect(lambda _: self.toggle_view())
         self.grid.currentRowChanged.connect(self.show_current)
         self.grid.verticalScrollBar().valueChanged.connect(lambda _: self.load_visible())
-        self.grid.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.grid.customContextMenuRequested.connect(lambda at: list_menu(self.grid, self.shown, at))
         self.view = PhotoView()
-        self.view.menu_wanted.connect(lambda at: photo_menu(self, self.shown[self.grid.currentRow()], at))
         self.pages = QStackedWidget()
         self.pages.addWidget(self.grid)
         self.pages.addWidget(self.view)
@@ -902,8 +855,7 @@ class Browser(QWidget):
             ("Voir en grand / vignettes", "Entrée ou double-clic", ("Return", "Enter"), self.toggle_view),
             ("Zoom 100 % (en grand)", "Z", ("Z",), self.zoom),
             ("Zoomer, se déplacer (en grand)", "Molette, glisser", (), None),
-            ("Éditer avec une application", "Clic droit", (), None),
-            ("Actualiser après une édition", "F5", ("F5",), self.reload),
+            ("Actualiser", "F5", ("F5",), self.reload),
             ("Plein écran", "F", ("F",), self.toggle_fullscreen),
             ("Retour", "Échap", ("Escape",), self.back),
             ("Dossier suivant", "Tab", ("Tab",), lambda: self.next_folder(1)),

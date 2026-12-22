@@ -214,30 +214,12 @@ def test_rename(root):
     window.close()
 
 
-def test_edit(root):
-    for name in ("V/JPG/A.JPG", "V/CR3/A.CR3", "V/JPG/B.JPG"):
-        (root / name).parent.mkdir(parents=True, exist_ok=True)
-        (root / name).write_bytes(b"x")
+def test_reload(root):
+    (root / "A.JPG").write_bytes(b"x")
     window = tri.Browser(root, root, root)
-    window.show()
-    QApplication.processEvents()
-
-    def choose(index, expected):
-        menu = QApplication.activePopupWidget()
-        assert [a.text() for a in menu.actions()] == expected
-        menu.actions()[index].trigger()
-        menu.close()
-
-    with mock.patch.object(tri, "open_with") as opened:
-        for row, index, expected, name in ((0, 1, ["Éditer le JPG…", "Éditer le CR3…"], "A.CR3"),
-                                           (1, 0, ["Éditer la photo…"], "B.JPG")):
-            tri.QTimer.singleShot(200, lambda: choose(index, expected))
-            at = window.grid.visualItemRect(window.grid.item(row)).center()
-            window.grid.customContextMenuRequested.emit(at)
-            assert opened.call_args.args[1].name == name
-    (root / "V/JPG/C.JPG").write_bytes(b"x")
+    (root / "B.JPG").write_bytes(b"x")
     window.reload()
-    assert len(window.shown) == 3
+    assert len(window.shown) == 2
     window.close()
 
 
@@ -567,7 +549,7 @@ def test_progress():
 app = QApplication([])
 app.setQuitOnLastWindowClosed(False)
 for test in (test_import, test_run_import, test_docker_limit, test_browser, test_pairs, test_tab,
-             test_rename, test_edit, test_merge, test_merge_window, test_open_subfolder, test_choose_folder, test_main,
+             test_rename, test_reload, test_merge, test_merge_window, test_open_subfolder, test_choose_folder, test_main,
              test_sort, test_steps, test_unreadable, test_trash):
     with tempfile.TemporaryDirectory() as tmp:
         test(Path(tmp))

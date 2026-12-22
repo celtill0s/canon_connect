@@ -69,7 +69,7 @@ Le menu « Options » en haut de la fenêtre (touche `O`) liste tous les raccour
 | Entrée / P | groupe suivant / précédent |
 
 Au lancement : 1. recherche de l'appareil et, s'il a de nouvelles photos, choix du dossier d'import, copie et tri ;
-2. choix du dossier à ouvrir ; 3. vue du dossier et de ses sous-dossiers : `Entrée` ou double-clic pour voir en grand, `Tab` / `Maj+Tab` pour passer au dossier suivant / précédent, `R` pour renommer le dossier, `M` pour le fusionner avec d'autres sous un nouveau nom (résultat : `NOM/JPG`, `NOM/CR3`, `NOM/MP4`), clic droit pour éditer une photo avec une application du PC (sans Docker seulement), `F5` pour actualiser, `Espace` pour marquer, `Suppr` pour déplacer les photos marquées dans `trash/`.
+2. choix du dossier à ouvrir ; 3. vue du dossier et de ses sous-dossiers : `Entrée` ou double-clic pour voir en grand, `Tab` / `Maj+Tab` pour passer au dossier suivant / précédent, `R` pour renommer le dossier, `M` pour le fusionner avec d'autres sous un nouveau nom (résultat : `NOM/JPG`, `NOM/CR3`, `NOM/MP4`), `F5` pour actualiser, `Espace` pour marquer, `Suppr` pour déplacer les photos marquées dans `trash/`.
 Le JPG et le CR3 d'une même photo partent ensemble, avec leurs réglages `.xmp` ; un fichier sans jumeau part seul.
 
 Pour trier un dossier déjà importé (contenant `JPG/` et `CR3/`) sans l'appareil : `SANS_IMPORT=1 tri-photos DOSSIER`,
