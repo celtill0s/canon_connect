@@ -8,4 +8,3 @@ COPY docker-compose/entrypoint.sh /app/
 COPY src /app/src
 COPY tests /app/tests
 ENTRYPOINT ["/app/entrypoint.sh"]
-CMD ["python3", "/app/src/tri_photos.py", "/photos"]

@@ -7,13 +7,15 @@ from pathlib import Path
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.pop("PICTURES", None)  # défini dans Docker : les tests utilisent /tmp
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import tri_photos as tri
 from PyQt6.QtCore import QRect
 from PyQt6.QtGui import QColor, QImage, QPainter
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QMessageBox, QTreeView
 
 
 class FakeCamera:
@@ -39,17 +41,35 @@ def tree(root):
 
 
 def test_import(root):
+    journal, dest = root / "journal", root / "Voyage"
+    dest.mkdir()
+
+    def run(folder):
+        return tri.import_photos(camera, tri.new_files(camera, journal, nothing), folder, journal, nothing)
+
     camera = FakeCamera({"A.JPG": b"jpg", "A.CR3": b"raw", "V.MP4": b"video", "COUPE.CR3": b"incomplet"})
-    count, refused = tri.import_photos(camera, root, nothing)
+    count, refused = run(dest)
     assert count == 3 and len(refused) == 1
-    assert tree(root) == {"JPG/A.JPG", "CR3/A.CR3", "video/V.MP4"}
-    next(root.glob("JPG/*/A.JPG")).unlink()  # jetée au tri : ne doit pas revenir
+    assert tree(dest) == {"JPG/A.JPG", "CR3/A.CR3", "video/V.MP4"}
+    next(dest.glob("JPG/*/A.JPG")).unlink()  # jetée au tri : ne doit pas revenir
     del camera.data["COUPE.CR3"]
-    assert tri.import_photos(camera, root, nothing) == (0, [])
+    assert tri.new_files(camera, journal, nothing) == []  # même pour un autre dossier d'import
     camera.data["A.CR3"] = b"autre photo"  # même nom, autre contenu : ne rien écraser
-    count, refused = tri.import_photos(camera, root, nothing)
+    count, refused = run(dest)
     assert count == 0 and len(refused) == 1
-    assert next(root.glob("CR3/*/A.CR3")).read_bytes() == b"raw"
+    assert next(dest.glob("CR3/*/A.CR3")).read_bytes() == b"raw"
+
+
+def test_run_import(root):
+    dest = root / "Voyage"
+    dest.mkdir()
+    camera = FakeCamera({"A.JPG": b"jpg"})
+    camera.close = nothing
+    with (mock.patch.object(tri, "connect", lambda: camera),
+          mock.patch.object(tri, "choose_folder", side_effect=[None, dest]) as choose):
+        assert tri.run_import(root)[0] is None and not tree(dest)  # annulé : rien n'est copié
+        assert tri.run_import(root)[0] == dest and tree(dest) == {"JPG/A.JPG"}
+        assert tri.run_import(root)[0] is None and choose.call_count == 2  # rien de nouveau : pas de question
 
 
 def draw(path, shapes, shift=0, when=1_700_000_000):
@@ -80,7 +100,7 @@ def test_browser(root):
     (root / "Bateau/RAW").mkdir()
     for name in ("A.CR3", "A.xmp", "SEUL.CR3"):
         (root / "Bateau/RAW" / name).write_bytes(b"raw")
-    window = tri.Browser(root)
+    window = tri.Browser(root, root)
     window.show()
     assert len(window.shown) == 4  # A + RAW, B, SEUL, Japon/A ; trash est ignoré
     boat = window.tree.topLevelItem(0).child(0)
@@ -130,15 +150,77 @@ def test_pairs(root):
     assert len(list((root / "trash").rglob("*.*"))) == 2 and len(tri.scan(root)) == 3
 
 
+def test_open_subfolder(root):
+    """Ouvrir seulement Bateau/JPG : le CR3 de Bateau/RAW part quand même."""
+    photos = root / "Photos"
+    for name in ("Photos/Bateau/JPG/A.JPG", "Photos/Bateau/RAW/A.CR3", "Photos/Japon/B.JPG",
+                 "Ailleurs/JPG/20261222/C.JPG", "Ailleurs/CR3/20261222/C.CR3"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(b"x")
+    for folder, base, names in ((photos / "Bateau/JPG", photos, {"A.JPG", "A.CR3"}),
+                                (root / "Ailleurs/JPG/20261222", root / "Ailleurs", {"C.JPG", "C.CR3"})):
+        assert tri.scan_root(folder, photos) == base
+        window = tri.Browser(base, folder)
+        window.show()
+        assert len(window.photos) == 1 and window.folder() == folder
+        window.toggle()
+        with (mock.patch.object(QMessageBox, "information"),
+              mock.patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes)):
+            window.discard()
+        assert {f.name for f in (base / "trash").rglob("*.*")} == names and not window.shown
+        window.close()
+    assert (photos / "Japon/B.JPG").exists()
+    assert tri.scan_root(root / "Vacances", photos) == root / "Vacances"
+
+
+def test_choose_folder(root):
+    (root / "Bateau").mkdir()
+
+    def drive(action):
+        dialog = QApplication.activeModalWidget()
+        if len(sys.argv) > 1:
+            dialog.grab().save(sys.argv[1].replace(".png", "-choix.png"))
+        action(dialog)
+
+    def click_first_and_open(dialog):
+        view = dialog.findChild(QTreeView, "treeView")
+        first = view.visualRect(view.model().index(0, 0, view.rootIndex()))
+        QTest.mouseClick(view.viewport(), tri.Qt.MouseButton.LeftButton, pos=first.center())
+        dialog.accept()
+
+    for action, expected in ((lambda d: d.accept(), root), (lambda d: d.reject(), None),
+                             (click_first_and_open, root / "Bateau"),
+                             (lambda d: d.done(2), "retry")):
+        tri.QTimer.singleShot(200, lambda: drive(action))
+        assert tri.choose_folder(root, root, "Quel dossier ouvrir ?", "Aucun appareil prêt.", "Ouvrir", True) == expected
+
+
+def test_docker_limit(root):
+    """Hors de PICTURES, le dossier est refusé et la question reposée."""
+    (root / "Pictures").mkdir()
+
+    def refuse(*_):
+        tri.QTimer.singleShot(200, lambda: QApplication.activeModalWidget().reject())
+
+    with (mock.patch.dict(os.environ, PICTURES=str(root / "Pictures")),
+          mock.patch.object(QMessageBox, "warning", side_effect=refuse) as warning):
+        tri.QTimer.singleShot(200, lambda: QApplication.activeModalWidget().accept())
+        assert tri.choose_folder(root, root, "", "", "Ouvrir") is None and warning.call_count == 1
+
+
 def test_main(root):
-    """Rien de nouveau ou pas d'appareil : la vue des dossiers s'ouvre."""
-    for imported in (True, False):
-        with (mock.patch.object(sys, "argv", ["tri-photos", str(root)]), mock.patch.dict(os.environ, SANS_IMPORT=""),
-              mock.patch.object(tri, "QApplication", return_value=mock.Mock()),
-              mock.patch.object(tri, "run_import", return_value=imported),
-              mock.patch.object(tri, "Browser") as browser, mock.patch.object(tri, "Sorter") as sorter):
-            tri.main()
-        assert browser.called and not sorter.called
+    """Appareil, puis choix du dossier, puis fenêtre ; « Rechercher l'appareil » recommence."""
+    steps = []
+    imports = iter([(None, "absent"), (root / "Voyage", "importé")])
+    choices = iter(["retry", root])
+    with (mock.patch.object(sys, "argv", ["tri-photos", str(root)]), mock.patch.dict(os.environ, SANS_IMPORT=""),
+          mock.patch.object(tri, "QApplication"),
+          mock.patch.object(tri, "run_import", lambda r: steps.append("appareil") or next(imports)),
+          mock.patch.object(tri, "sort_new", lambda a, dest, r: steps.append(f"tri {dest.name}") or True),
+          mock.patch.object(tri, "choose_folder", lambda r, start, title, status, *a, **k: steps.append(status) or next(choices)),
+          mock.patch.object(tri, "Browser"), mock.patch.object(tri, "show", lambda a, w: steps.append("fenêtre"))):
+        tri.main()
+    assert steps == ["appareil", "absent", "appareil", "tri Voyage", "importé", "fenêtre"]
 
 
 def test_sort(root):
@@ -263,7 +345,7 @@ def test_progress():
 
 app = QApplication([])
 app.setQuitOnLastWindowClosed(False)
-for test in (test_import, test_browser, test_pairs, test_main,
+for test in (test_import, test_run_import, test_docker_limit, test_browser, test_pairs, test_open_subfolder, test_choose_folder, test_main,
              test_sort, test_steps, test_unreadable, test_trash):
     with tempfile.TemporaryDirectory() as tmp:
         test(Path(tmp))

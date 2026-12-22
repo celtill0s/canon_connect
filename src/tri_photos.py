@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Importe les photos d'un appareil, les range en JPG/CR3/video, puis ouvre une
-fenêtre pour les trier. Sans nouvelle photo, ouvre le dossier. JPG et RAW jumeaux partent ensemble.
+fenêtre pour les trier. Demande ensuite quel dossier ouvrir. JPG et RAW jumeaux partent ensemble.
 Usage : tri-photos DOSSIER (SANS_IMPORT=1 pour trier sans l'appareil)"""
 import ctypes as C
 import os
@@ -12,9 +12,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
-from PyQt6.QtCore import QEventLoop, QPointF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEventLoop, QPointF, QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QImage, QImageIOHandler, QImageReader, QKeySequence, QPainter, QPixmap, QShortcut
-from PyQt6.QtWidgets import (QApplication, QFrame, QGraphicsScene, QGraphicsView, QGridLayout, QHBoxLayout, QLabel,
+from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGraphicsScene, QGraphicsView, QGridLayout, QHBoxLayout, QLabel,
                              QListWidget, QListWidgetItem, QMessageBox, QProgressDialog, QPushButton, QSplitter,
                              QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -119,18 +119,26 @@ def read_lines(path):
     return set(path.read_text().splitlines()) if path.exists() else set()
 
 
-def import_photos(camera, root, progress):
-    """Copie les nouveaux fichiers. Renvoie (nombre importé, fichiers refusés)."""
+def new_files(camera, journal, progress):
+    """Fichiers de l'appareil absents du journal : [(dossier, nom, taille, date, clé)]."""
     # Sans ce journal, les photos jetées au tri reviendraient au branchement suivant.
-    done = read_lines(root / IMPORTED)
-    count, refused = 0, []
+    done = read_lines(journal)
     files = list(camera.files())
+    result = []
     for i, (folder, name) in enumerate(files):
         progress(i, len(files))
         size, mtime = camera.info(folder, name)
         key = f"{folder}/{name}|{size}|{mtime}"
-        if key in done:
-            continue
+        if key not in done:
+            result.append((folder, name, size, mtime, key))
+    return result
+
+
+def import_photos(camera, files, root, journal, progress):
+    """Copie files dans root. Renvoie (nombre importé, fichiers refusés)."""
+    count, refused = 0, []
+    for i, (folder, name, size, mtime, key) in enumerate(files):
+        progress(i, len(files))
         dest = root / kind(name) / datetime.fromtimestamp(mtime).strftime("%Y%m%d") / name
         if not dest.exists():
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -146,7 +154,7 @@ def import_photos(camera, root, progress):
         elif dest.stat().st_size != size:
             refused.append(f"{name} : un autre fichier du même nom existe dans {dest.parent.relative_to(root)}")
             continue
-        with (root / IMPORTED).open("a") as f:
+        with journal.open("a") as f:
             f.write(key + "\n")
     return count, refused
 
@@ -249,6 +257,16 @@ def scan(root):
     return sorted(photos, key=lambda photo: str(photo[0]))
 
 
+def scan_root(folder, photos):
+    """Dossier à analyser pour trouver les jumeaux de folder, et où mettre trash."""
+    if folder == photos or photos in folder.parents:
+        return photos
+    for parent in reversed([folder, *folder.parents]):  # ouvrir X/JPG doit trouver X/CR3
+        if parent.name.lower() in ("jpg", "raw", "cr3"):
+            return parent.parent
+    return folder
+
+
 def companions(file):
     """Réglages .xmp et sauvegardes ExifTool, qui suivent leur photo."""
     names = (file.with_suffix(".xmp"), Path(f"{file}.xmp"), Path(f"{file}_original"))
@@ -323,8 +341,7 @@ QListWidget::item:selected { background: #1f5f99; color: white; }
 def discard(parent, root, photos):
     """Déplace dans trash après confirmation. Renvoie les fichiers refusés, ou None si annulé."""
     files = list(dict.fromkeys(f for photo in photos for main in photo for f in [main, *companions(main)]))
-    # Dans Docker, root vaut /photos : montrer le vrai dossier.
-    folder = f"{os.environ.get('PHOTOS_DIR', root)}/trash"
+    folder = root / "trash"
     if files and QMessageBox.question(
             parent, "Tri photos", f"Jeter {len(photos)} photo(s), soit {len(files)} fichier(s) avec les RAW ?"
             f"\n\nIls iront dans : {folder}") != QMessageBox.StandardButton.Yes:
@@ -442,8 +459,9 @@ class PhotoView(QGraphicsView):
 
 
 class Sorter(QWidget):
-    def __init__(self, root, groups, reviewed):
+    def __init__(self, root, groups, reviewed, trash_root=None):
         super().__init__()
+        self.trash_root = trash_root or root
         self.root, self.groups, self.reviewed = root, groups, reviewed
         self.index, self.rejected, self.finished = 0, set(), False
         self.setWindowTitle("Tri photos")
@@ -615,7 +633,7 @@ class Sorter(QWidget):
 
     def finish(self):
         photos = [photo for _, g in self.groups for photo in g if photo[0] in self.rejected]
-        failed = discard(self, self.root, photos)
+        failed = discard(self, self.trash_root, photos)
         if failed is None:
             return
         if not failed:
@@ -634,9 +652,11 @@ class Browser(QWidget):
     """Dossiers à gauche, vignettes ou photo en grand à droite."""
     loaded = pyqtSignal(int, str, QImage)
 
-    def __init__(self, root):
+    def __init__(self, root, top):
+        """top : dossier affiché ; root : dossier plus large où chercher les jumeaux."""
         super().__init__()
-        self.root, self.photos, self.rejected = root, scan(root), set()
+        self.root, self.top, self.rejected = root, top, set()
+        self.rescan()
         self.shown, self.wanted, self.generation = [], set(), 0
         self.pool = ThreadPoolExecutor(4)
         self.loaded.connect(self.set_thumbnail)
@@ -687,22 +707,24 @@ class Browser(QWidget):
         layout.addWidget(self.title)
         layout.addWidget(splitter, 1)
         layout.addLayout(buttons)
-        self.fill_tree(root)
+        self.fill_tree(top)
+
+    def rescan(self):
+        self.photos = [p for p in scan(self.root) if any(self.top in f.parents for f in p)]
 
     def fill_tree(self, selected):
-        counts = {self.root: 0}
+        counts = {self.top: 0}
         for photo in self.photos:
-            for folder in {d for f in photo for d in f.parents if d == self.root or self.root in d.parents}:
+            for folder in {d for f in photo for d in f.parents if d == self.top or self.top in d.parents}:
                 counts[folder] = counts.get(folder, 0) + 1
         self.tree.blockSignals(True)
         self.tree.clear()
         items = {}
         for folder in sorted(counts):
-            name = folder.name if folder != self.root else Path(os.environ.get("PHOTOS_DIR", self.root)).name
-            item = QTreeWidgetItem([f"{name}  ({counts[folder]})"])
+            item = QTreeWidgetItem([f"{folder.name}  ({counts[folder]})"])
             item.setData(0, Qt.ItemDataRole.UserRole, str(folder))
             items[folder] = item
-            if folder == self.root:
+            if folder == self.top:
                 self.tree.addTopLevelItem(item)
             else:
                 items[folder.parent].addChild(item)
@@ -826,7 +848,8 @@ class Browser(QWidget):
         photos = [p for p in self.photos if p[0] in self.rejected]
         if not photos or discard(self, self.root, photos) is None:
             return
-        self.photos, self.rejected = scan(self.root), set()
+        self.rejected = set()
+        self.rescan()
         row, folder = self.grid.currentRow(), self.folder()
         self.fill_tree(folder)
         if self.folder() == folder:
@@ -859,43 +882,100 @@ def release_camera():
 
 
 def connect():
-    """Appareil prêt, ou None pour ouvrir les photos déjà présentes."""
-    while True:
-        release_camera()
-        camera = Camera()
-        try:
-            camera.open()
-            return camera
-        except CameraError as e:
-            camera.close()
-            box = QMessageBox(QMessageBox.Icon.Question, "Tri photos",
-                              f"Appareil inaccessible : {e}.\nIl est peut-être en veille : appuie à mi-course sur le "
-                              "déclencheur, puis réessaie.\n"
-                              + ("Éjecte-le aussi dans Fichiers, sans le débrancher." if GNOME
-                                 else "Ferme aussi Dolphin s'il l'affiche."))
-            retry = box.addButton("Réessayer", QMessageBox.ButtonRole.AcceptRole)
-            skip = box.addButton("Ouvrir mes photos", QMessageBox.ButtonRole.ActionRole)
-            box.addButton("Annuler", QMessageBox.ButtonRole.RejectRole)
-            box.exec()
-            if box.clickedButton() == skip:
-                return None
-            if box.clickedButton() != retry:
-                raise Cancelled from e
-
-
-def run_import(root):
-    """Renvoie False si l'utilisateur continue sans appareil."""
-    camera = connect()
-    if camera is None:
-        return False
+    release_camera()
+    camera = Camera()
     try:
-        count, refused = with_progress("Import des photos…", lambda p: import_photos(camera, root, p))
+        camera.open()
+        return camera
+    except CameraError:
+        camera.close()
+        raise
+
+
+def choose_folder(photos, start, title, status, accept, retry=False):
+    """Dossier choisi, "retry" pour rechercher l'appareil, ou None si annulé."""
+    # Boîte de Qt et non celle du bureau : même aspect dans Docker, et place pour l'état de l'appareil.
+    dialog = QFileDialog(None, title, str(start))
+    dialog.setStyleSheet(STYLE)
+    dialog.setOptions(QFileDialog.Option.DontUseNativeDialog | QFileDialog.Option.ShowDirsOnly)
+    dialog.setFileMode(QFileDialog.FileMode.Directory)
+    dialog.setSidebarUrls([QUrl.fromLocalFile(str(p)) for p in (photos, photos.parent)])
+    for label, text in ((QFileDialog.DialogLabel.Accept, accept), (QFileDialog.DialogLabel.Reject, "Annuler"),
+                        (QFileDialog.DialogLabel.FileName, "Dossier :"), (QFileDialog.DialogLabel.LookIn, "Dans :")):
+        dialog.setLabelText(label, text)
+    for kind_of_widget, name in ((QLabel, "fileTypeLabel"), (QComboBox, "fileTypeCombo")):
+        dialog.findChild(kind_of_widget, name).hide()
+    dialog.resize(900, 600)
+    row = QHBoxLayout()
+    row.addWidget(QLabel(status, wordWrap=True), 1)
+    if retry:
+        button = QPushButton("Rechercher l'appareil")
+        button.clicked.connect(lambda: dialog.done(2))
+        row.addWidget(button)
+    grid = dialog.layout()
+    grid.addLayout(row, grid.rowCount(), 0, 1, grid.columnCount())
+    while True:
+        result = dialog.exec()
+        if result == 2:
+            return "retry"
+        if result != QDialog.DialogCode.Accepted:
+            return None
+        folder = Path(dialog.selectedFiles()[0])
+        # Dans Docker, tout ce qui est hors de PICTURES disparaît avec le conteneur.
+        limit = os.environ.get("PICTURES")
+        if not limit or folder == Path(limit) or Path(limit) in folder.parents:
+            return folder
+        QMessageBox.warning(dialog, "Tri photos", f"Choisis un dossier dans {limit}.")
+
+
+def run_import(photos):
+    """Importe les nouveautés. Renvoie (dossier d'import ou None, état à afficher)."""
+    journal = photos / IMPORTED
+    advice = "éjecte-le dans Fichiers, sans le débrancher" if GNOME else "ferme Dolphin s'il l'affiche"
+    try:
+        camera = connect()
+        try:
+            files = with_progress("Recherche de nouvelles photos…", lambda p: new_files(camera, journal, p))
+        finally:
+            camera.close()
+        if not files:
+            return None, "Appareil trouvé : aucune nouvelle photo."
+        size = sum(f[2] for f in files) / 1e9
+        dest = choose_folder(photos, photos, "Où importer les photos ?",
+                             f"{len(files)} nouveau(x) fichier(s) sur l'appareil ({size:.1f} Go).", "Importer ici")
+        if dest is None:
+            return None, f"Import annulé : {len(files)} nouveau(x) fichier(s) restent sur l'appareil."
+        camera = connect()  # rouvert : il a pu se mettre en veille pendant le choix
+    except CameraError as e:
+        return None, (f"Aucun appareil prêt ({e}). S'il est branché : appuie à mi-course sur le déclencheur "
+                      f"pour le réveiller, et {advice}.")
+    try:
+        count, refused = with_progress("Import des photos…",
+                                       lambda p: import_photos(camera, files, dest, journal, p))
     finally:
         camera.close()
     if refused:
         QMessageBox.warning(None, "Tri photos", f"{count} fichier(s) importé(s), {len(refused)} refusé(s) :\n"
                             + "\n".join(refused[:20]))
-    return True
+    return dest, f"{count} fichier(s) importé(s) dans {dest}."
+
+
+def show(app, window):
+    window.showMaximized()
+    app.setQuitOnLastWindowClosed(True)
+    app.exec()
+    app.setQuitOnLastWindowClosed(False)
+
+
+def sort_new(app, root, photos):
+    """Trie les photos de root pas encore vues. Renvoie False si la fenêtre est fermée avant la fin."""
+    groups, reviewed = with_progress("Analyse des photos…", lambda p: review_groups(root, p))
+    if not groups:
+        mark_seen(root, reviewed)
+        return True
+    window = Sorter(root, groups, reviewed, scan_root(root, photos))
+    show(app, window)
+    return window.finished
 
 
 def main():
@@ -908,16 +988,17 @@ def main():
         # Ne pas créer le dossier : un disque non monté ferait importer au mauvais endroit.
         if not root.is_dir():
             raise OSError(f"Dossier absent : {root}")
-        groups = []
-        if os.environ.get("SANS_IMPORT") == "1" or run_import(root):
-            groups, reviewed = with_progress("Analyse des photos…", lambda p: review_groups(root, p))
-        if groups:
-            window = Sorter(root, groups, reviewed)
-        else:  # rien de nouveau, ou pas d'appareil
-            window = Browser(root)
-        window.showMaximized()
-        app.setQuitOnLastWindowClosed(True)
-        app.exec()
+        if os.environ.get("SANS_IMPORT") == "1":
+            sort_new(app, root, root)
+            return
+        folder = "retry"
+        while folder == "retry":
+            dest, status = run_import(root)
+            if dest and not sort_new(app, dest, root):
+                return
+            folder = choose_folder(root, dest or root, "Quel dossier ouvrir ?", status, "Ouvrir", retry=True)
+        if folder:
+            show(app, Browser(scan_root(folder, root), folder))
     except Cancelled:
         pass
     except (OSError, CameraError, subprocess.TimeoutExpired) as e:

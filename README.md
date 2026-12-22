@@ -22,10 +22,11 @@ Il faut une session graphique Wayland (par défaut sur Ubuntu et Kubuntu récent
 ```bash
 cd docker-compose
 docker compose up --build                       # photos dans ~/Pictures/Photos
-PHOTOS=/autre/dossier docker compose up --build
+PHOTOS=/autre/dossier PICTURES=/autre docker compose up --build
 ```
 
-La fenêtre s'ouvre sur le bureau. Le dossier des photos doit déjà exister ; on peut fixer `PHOTOS` dans un fichier `docker-compose/.env`.
+La fenêtre s'ouvre sur le bureau. `PHOTOS` est le dossier principal, proposé par défaut : il doit déjà exister et garde la liste des photos déjà importées ; `PICTURES` (défaut : `~/Pictures`) contient les dossiers
+qu'on peut ouvrir, dont `PHOTOS`. On peut les fixer dans un fichier `docker-compose/.env`.
 Si l'identifiant utilisateur n'est pas 1000, ajouter `PUID` et `PGID` (voir `id`).
 
 Sous GNOME, éjecter d'abord l'appareil dans Fichiers, sans le débrancher : le conteneur ne peut pas le faire.
@@ -51,7 +52,7 @@ Brancher l'appareil, puis choisir « Importer et trier les photos » :
 
 Ou : `tri-photos DOSSIER`.
 
-S'il est en veille, appuyer à mi-course sur le déclencheur, puis « Réessayer ».
+S'il est en veille, appuyer à mi-course sur le déclencheur, puis « Rechercher l'appareil ».
 
 | Touche | Action |
 |---|---|
@@ -65,12 +66,12 @@ S'il est en veille, appuyer à mi-course sur le déclencheur, puis « Réessayer
 | Z ou double-clic | zoom 100 % |
 | Entrée / P | groupe suivant / précédent |
 
-S'il n'y a rien de nouveau à importer, ou sans appareil (bouton « Ouvrir mes photos »), le dossier des photos s'ouvre avec ses
-sous-dossiers : `Entrée` ou double-clic pour voir en grand, `Espace` pour marquer, `Suppr` pour déplacer les photos marquées dans `trash/`.
+Au lancement : 1. recherche de l'appareil et, s'il a de nouvelles photos, choix du dossier d'import, copie et tri ;
+2. choix du dossier à ouvrir ; 3. vue du dossier et de ses sous-dossiers : `Entrée` ou double-clic pour voir en grand, `Espace` pour marquer, `Suppr` pour déplacer les photos marquées dans `trash/`.
 Le JPG et le CR3 d'une même photo partent ensemble, avec leurs réglages `.xmp` ; un fichier sans jumeau part seul.
 
 Pour trier un dossier déjà importé (contenant `JPG/` et `CR3/`) sans l'appareil : `SANS_IMPORT=1 tri-photos DOSSIER`,
-ou `SANS_IMPORT=1 PHOTOS=DOSSIER docker compose up`.
+ou `SANS_IMPORT=1 PHOTOS=DOSSIER docker compose up` (dossier contenu dans `PICTURES`).
 
 Sous GNOME, les HEIC et les RAW sans JPG sont importés mais peuvent manquer au tri, faute de module pour les afficher.
 

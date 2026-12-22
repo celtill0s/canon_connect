@@ -6,6 +6,7 @@ services:
       context: ..
       dockerfile: docker-compose/Dockerfile
     user: "${PUID:-1000}:${PGID:-1000}"
+    command: ["python3", "/app/src/tri_photos.py", "${PHOTOS:-${HOME}/Pictures/Photos}"]
     network_mode: none
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -13,7 +14,8 @@ services:
       QT_QPA_PLATFORM: wayland
       WAYLAND_DISPLAY: /tmp/wayland-0
       XDG_CURRENT_DESKTOP: ${XDG_CURRENT_DESKTOP:-KDE}
-      PHOTOS_DIR: ${PHOTOS:-${HOME}/Pictures/Photos}  # vrai chemin, pour l'affichage
+      PICTURES: ${PICTURES:-${HOME}/Pictures}
+      PHOTOS: ${PHOTOS:-${HOME}/Pictures/Photos}
       SANS_IMPORT: ${SANS_IMPORT:-}  # 1 : trier sans l'appareil
     device_cgroup_rules: ["c 189:* rmw"]  # USB, y compris après une mise en veille de l'appareil
     volumes:
@@ -23,7 +25,8 @@ services:
         source: ${XDG_RUNTIME_DIR:?session graphique requise}/${WAYLAND_DISPLAY:?session Wayland requise}
         target: /tmp/wayland-0
       - type: bind
-        source: ${PHOTOS:-${HOME}/Pictures/Photos}
-        target: /photos
+        # Dossiers ouvrables, au même chemin que sur le PC. Doit contenir PHOTOS.
+        source: ${PICTURES:-${HOME}/Pictures}
+        target: ${PICTURES:-${HOME}/Pictures}
         bind:
           create_host_path: false
