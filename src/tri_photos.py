@@ -701,6 +701,8 @@ class Browser(QWidget):
         self.discard_button = button
         QShortcut(QKeySequence("Enter"), self, self.toggle_view)
         QShortcut(QKeySequence("Escape"), self, self.back)
+        QShortcut(QKeySequence("Tab"), self, lambda: self.next_folder(1))
+        QShortcut(QKeySequence("Shift+Tab"), self, lambda: self.next_folder(-1))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 6, 8, 8)
@@ -737,6 +739,14 @@ class Browser(QWidget):
 
     def folder(self):
         return Path(self.tree.currentItem().data(0, Qt.ItemDataRole.UserRole))
+
+    def next_folder(self, step):
+        """Dossier suivant dans l'ordre de l'arbre, en boucle, en gardant la vue en grand."""
+        items = self.tree.findItems("", Qt.MatchFlag.MatchContains | Qt.MatchFlag.MatchRecursive)
+        big = self.pages.currentWidget() is self.view
+        self.tree.setCurrentItem(items[(items.index(self.tree.currentItem()) + step) % len(items)])
+        if big:
+            self.toggle_view()
 
     def open_folder(self, row=0):
         folder = self.folder()

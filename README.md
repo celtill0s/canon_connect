@@ -67,7 +67,7 @@ S'il est en veille, appuyer à mi-course sur le déclencheur, puis « Rechercher
 | Entrée / P | groupe suivant / précédent |
 
 Au lancement : 1. recherche de l'appareil et, s'il a de nouvelles photos, choix du dossier d'import, copie et tri ;
-2. choix du dossier à ouvrir ; 3. vue du dossier et de ses sous-dossiers : `Entrée` ou double-clic pour voir en grand, `Espace` pour marquer, `Suppr` pour déplacer les photos marquées dans `trash/`.
+2. choix du dossier à ouvrir ; 3. vue du dossier et de ses sous-dossiers : `Entrée` ou double-clic pour voir en grand, `Tab` / `Maj+Tab` pour passer au dossier suivant / précédent, `Espace` pour marquer, `Suppr` pour déplacer les photos marquées dans `trash/`.
 Le JPG et le CR3 d'une même photo partent ensemble, avec leurs réglages `.xmp` ; un fichier sans jumeau part seul.
 
 Pour trier un dossier déjà importé (contenant `JPG/` et `CR3/`) sans l'appareil : `SANS_IMPORT=1 tri-photos DOSSIER`,

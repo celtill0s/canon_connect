@@ -150,6 +150,27 @@ def test_pairs(root):
     assert len(list((root / "trash").rglob("*.*"))) == 2 and len(tri.scan(root)) == 3
 
 
+def test_tab(root):
+    for name in ("Bateau/JPG/A.JPG", "Japon/B.JPG"):
+        draw(root / name, SEA)
+    window = tri.Browser(root, root)
+    window.show()
+    window.activateWindow()
+    QApplication.processEvents()
+
+    def press(key, modifier=tri.Qt.KeyboardModifier.NoModifier):
+        QTest.keyClick(QApplication.focusWidget() or window, key, modifier)
+        return window.folder().name
+
+    order = [root.name, "Bateau", "JPG", "Japon"]
+    assert [press(tri.Qt.Key.Key_Tab) for _ in range(4)] == [*order[1:], order[0]]
+    assert press(tri.Qt.Key.Key_Backtab, tri.Qt.KeyboardModifier.ShiftModifier) == "Japon"
+    window.toggle_view()
+    press(tri.Qt.Key.Key_Tab)
+    assert window.pages.currentWidget() is window.view and window.view.path.name == "A.JPG"
+    window.close()
+
+
 def test_open_subfolder(root):
     """Ouvrir seulement Bateau/JPG : le CR3 de Bateau/RAW part quand même."""
     photos = root / "Photos"
@@ -345,7 +366,7 @@ def test_progress():
 
 app = QApplication([])
 app.setQuitOnLastWindowClosed(False)
-for test in (test_import, test_run_import, test_docker_limit, test_browser, test_pairs, test_open_subfolder, test_choose_folder, test_main,
+for test in (test_import, test_run_import, test_docker_limit, test_browser, test_pairs, test_tab, test_open_subfolder, test_choose_folder, test_main,
              test_sort, test_steps, test_unreadable, test_trash):
     with tempfile.TemporaryDirectory() as tmp:
         test(Path(tmp))
