@@ -1,6 +1,4 @@
-"""python3 test_tri_photos.py"""
-import importlib.machinery
-import importlib.util
+"""python3 tests/test_tri_photos.py"""
 import os
 import sys
 import tempfile
@@ -9,10 +7,9 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.dont_write_bytecode = True
-loader = importlib.machinery.SourceFileLoader("tri", str(Path(__file__).with_name("tri-photos")))
-tri = importlib.util.module_from_spec(importlib.util.spec_from_loader("tri", loader))
-loader.exec_module(tri)
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+import tri_photos as tri
 from PyQt6.QtCore import QRect
 from PyQt6.QtGui import QColor, QImage, QPainter
 from PyQt6.QtWidgets import QApplication, QMessageBox
@@ -89,15 +86,24 @@ def test_sort(root):
     window.zoom()
     window.zoom()
     trashed = []
-    with (mock.patch.object(tri, "trash", lambda files: trashed.extend(files) or []),
+    with (mock.patch.object(tri, "trash", lambda _, files: trashed.extend(files) or []),
           mock.patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No)):
         window.go(1)
         assert not trashed and not window.finished  # refus : rien ne part
-    with (mock.patch.object(tri, "trash", lambda files: trashed.extend(files) or []),
+    with (mock.patch.object(tri, "trash", lambda _, files: trashed.extend(files) or []),
           mock.patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes)):
         window.go(1)
     assert {f.name for f in trashed} == {"A.JPG", "A.CR3"}
     assert tri.similar_groups(root, nothing) == ([], [])  # déjà trié : ne revient pas
+
+
+def test_docker_trash(root):
+    photo = root / "raw/20261222/A.CR3"
+    photo.parent.mkdir(parents=True)
+    photo.write_bytes(b"raw")
+    with mock.patch.object(tri, "IN_DOCKER", True):
+        assert tri.trash(root, [photo]) == []
+    assert not photo.exists() and (root / "corbeille/raw/20261222/A.CR3").read_bytes() == b"raw"
 
 
 def test_alike():
@@ -123,7 +129,7 @@ def test_progress():
 
 app = QApplication([])
 app.setQuitOnLastWindowClosed(False)
-for test in (test_import, test_sort):
+for test in (test_import, test_sort, test_docker_trash):
     with tempfile.TemporaryDirectory() as tmp:
         test(Path(tmp))
 test_alike()

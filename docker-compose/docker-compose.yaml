@@ -1,0 +1,26 @@
+name: canon_connect
+
+services:
+  tri-photos:
+    build:
+      context: ..
+      dockerfile: docker-compose/Dockerfile
+    user: "${PUID:-1000}:${PGID:-1000}"
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      QT_QPA_PLATFORM: wayland
+      WAYLAND_DISPLAY: /tmp/wayland-0
+    device_cgroup_rules: ["c 189:* rmw"]  # USB, y compris après une mise en veille de l'appareil
+    volumes:
+      - /dev/bus/usb:/dev/bus/usb
+      - /etc/localtime:/etc/localtime:ro  # le journal d'import dépend du fuseau horaire
+      - type: bind
+        source: ${XDG_RUNTIME_DIR:?session graphique requise}/${WAYLAND_DISPLAY:?session Wayland requise}
+        target: /tmp/wayland-0
+      - type: bind
+        source: ${PHOTOS:-${HOME}/Pictures/Photos}
+        target: /photos
+        bind:
+          create_host_path: false

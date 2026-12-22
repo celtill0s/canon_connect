@@ -3,22 +3,47 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 dest=$(realpath -m "${1:-$HOME/Pictures/Canon}")
-actions="$HOME/.local/share/solid/actions"
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
 
-python3 -c 'import ctypes, PyQt6.QtWidgets; ctypes.CDLL("libgphoto2.so.6")' ||
-    { echo "Il manque PyQt6 ou libgphoto2 (voir README)" >&2; exit 1; }
+python3 -c 'import PyQt6.QtWidgets' 2>/dev/null ||
+    { echo "Il manque PyQt6 : sudo apt install python3-pyqt6" >&2; exit 1; }
+python3 -c 'import ctypes; ctypes.CDLL("libgphoto2.so.6")' 2>/dev/null ||
+    { echo "Il manque libgphoto2 : sudo apt install gphoto2" >&2; exit 1; }
 
-mkdir -p "$HOME/.local/bin" "$actions" "$dest"
-ln -sfn "$here/tri-photos" "$HOME/.local/bin/tri-photos"
-cat > "$actions/tri-photos.desktop" <<END
+mkdir -p "$HOME/.local/bin" "$dest"
+ln -sfn "$here/src/tri_photos.py" "$HOME/.local/bin/tri-photos"
+exec_line="Exec=\"$HOME/.local/bin/tri-photos\" \"$dest\""
+
+case "${XDG_CURRENT_DESKTOP:-}" in
+*KDE*)
+    mkdir -p "$data/solid/actions"
+    cat > "$data/solid/actions/tri-photos.desktop" <<END
 [Desktop Entry]
 X-KDE-Solid-Predicate=Camera.supportedDrivers == 'gphoto'
 Type=Service
 Actions=open;
 
 [Desktop Action open]
-Exec="$HOME/.local/bin/tri-photos" "$dest"
+$exec_line
 Icon=camera-photo
 Name=Importer et trier les photos
 END
+    echo "Bureau KDE : action ajoutée à la notification de branchement." ;;
+*)
+    # x-content/image-dcf : type que GNOME donne à un appareil photo branché.
+    mkdir -p "$data/applications"
+    cat > "$data/applications/tri-photos.desktop" <<END
+[Desktop Entry]
+Type=Application
+Name=Importer et trier les photos
+$exec_line
+Icon=camera-photo
+Categories=Graphics;Photography;
+MimeType=x-content/image-dcf;
+END
+    if command -v update-desktop-database >/dev/null; then
+        update-desktop-database "$data/applications"
+    fi
+    echo "Bureau ${XDG_CURRENT_DESKTOP:-inconnu} : lanceur ajouté au menu des applications." ;;
+esac
 echo "Photos importées dans : $dest"

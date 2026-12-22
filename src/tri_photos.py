@@ -4,6 +4,8 @@ fenêtre pour choisir parmi les photos similaires. JPG et RAW jumeaux partent en
 Usage : tri-photos DOSSIER"""
 import ctypes as C
 import os
+import shutil
+import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -20,6 +22,7 @@ JPG = {"jpg", "jpeg", "hif", "heic"}
 VIDEO = {"mp4", "mov", "crm"}
 IMPORTED = ".tri-photos-importes"
 SEEN = ".tri-photos-vus"
+IN_DOCKER = "TRI_PHOTOS_DOCKER" in os.environ
 # (écart maximal en secondes, bits différents admis sur 64), calibré sur 90 photos d'un R10
 SIMILAR = ((3, 26), (30, 18), (float("inf"), 10))
 
@@ -206,9 +209,17 @@ def similar_groups(root, progress):
     return result, [str(f[0].relative_to(root)) for day in days for f in day]
 
 
-def trash(files):
+def trash(root, files):
     """Met à la corbeille. Renvoie les fichiers refusés."""
-    return [f for f in files if f.exists() and not QFile(str(f)).moveToTrash()]
+    if not IN_DOCKER:
+        return [f for f in files if f.exists() and not QFile(str(f)).moveToTrash()]
+    # La corbeille du bureau est hors du conteneur : sous-dossier à vider soi-même.
+    for f in files:
+        if f.exists():
+            dest = root / "corbeille" / f.relative_to(root)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            f.rename(dest)
+    return []
 
 
 # --- Fenêtre ---
@@ -384,9 +395,10 @@ class Sorter(QWidget):
         files = self.files_to_trash()
         if files and QMessageBox.question(
                 self, "Tri photos", f"Mettre à la corbeille {len(self.rejected)} photo(s), "
-                f"soit {len(files)} fichier(s) avec les RAW ?") != QMessageBox.StandardButton.Yes:
+                f"soit {len(files)} fichier(s) avec les RAW ?"
+                + (f"\n\nDossier : {self.root}/corbeille" if IN_DOCKER else "")) != QMessageBox.StandardButton.Yes:
             return
-        failed = trash(files)
+        failed = trash(self.root, files)
         if failed:
             QMessageBox.warning(self, "Tri photos", "Non supprimés :\n" + "\n".join(map(str, failed[:20])))
         else:
@@ -406,9 +418,16 @@ def mark_seen(root, names):
         f.writelines(n + "\n" for n in sorted(set(names) - read_lines(root / SEEN)))
 
 
+def release_camera():
+    """GNOME monte l'appareil au branchement, ce qui bloque l'accès USB."""
+    if shutil.which("gio"):
+        subprocess.run(["gio", "mount", "--unmount-scheme", "gphoto2"], stderr=subprocess.DEVNULL, timeout=20)
+
+
 def connect():
     """Appareil prêt, ou None pour trier sans importer."""
     while True:
+        release_camera()
         camera = Camera()
         try:
             camera.open()
@@ -417,7 +436,7 @@ def connect():
             camera.close()
             box = QMessageBox(QMessageBox.Icon.Question, "Tri photos",
                               f"Appareil inaccessible : {e}.\nIl est peut-être en veille : appuie à mi-course sur le "
-                              "déclencheur, puis réessaie. Ferme aussi Dolphin s'il l'affiche.")
+                              "déclencheur, puis réessaie. Ferme aussi le gestionnaire de fichiers s'il l'affiche.")
             retry = box.addButton("Réessayer", QMessageBox.ButtonRole.AcceptRole)
             skip = box.addButton("Trier sans importer", QMessageBox.ButtonRole.ActionRole)
             box.addButton("Annuler", QMessageBox.ButtonRole.RejectRole)
@@ -463,7 +482,7 @@ def main():
         app.exec()
     except Cancelled:
         pass
-    except (OSError, CameraError) as e:
+    except (OSError, CameraError, subprocess.TimeoutExpired) as e:
         QMessageBox.critical(None, "Tri photos", f"Arrêt : {e}\nRelance pour reprendre.")
         sys.exit(1)
 
