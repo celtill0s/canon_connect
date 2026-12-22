@@ -546,17 +546,21 @@ class Sorter(QWidget):
 
     def finish(self):
         files = self.files_to_trash()
+        # Dans Docker, root vaut /photos : montrer le vrai dossier.
+        folder = f"{os.environ.get('PHOTOS_DIR', self.root)}/trash"
         if files and QMessageBox.question(
-                self, "Tri photos", f"Jeter {len(self.rejected)} photo(s), "
-                f"soit {len(files)} fichier(s) avec les RAW ?\n\nIls iront dans : "
-                # Dans Docker, root vaut /photos : montrer le vrai dossier.
-                f"{os.environ.get('PHOTOS_DIR', self.root)}/trash") != QMessageBox.StandardButton.Yes:
+                self, "Tri photos", f"Jeter {len(self.rejected)} photo(s), soit {len(files)} fichier(s) avec les RAW ?"
+                f"\n\nIls iront dans : {folder}") != QMessageBox.StandardButton.Yes:
             return
         failed = trash(self.root, files)
+        summary = f"Tri terminé : {len(files) - len(failed)} fichier(s) déplacé(s) dans {folder}"
         if failed:
-            QMessageBox.warning(self, "Tri photos", "Non déplacés, déjà présents dans trash :\n" + "\n".join(map(str, failed[:20])))
+            summary += (f"\n{len(failed)} non déplacé(s), déjà présent(s) dans trash :\n"
+                        + "\n".join(str(f.relative_to(self.root)) for f in failed[:20]))
         else:
             mark_seen(self.root, self.reviewed)
+        print(summary)
+        QMessageBox.information(self, "Tri photos", summary)
         self.finished = True
         self.close()
 
@@ -630,6 +634,7 @@ def main():
         groups, reviewed = with_progress("Recherche des photos similaires…", lambda p: similar_groups(root, p))
         if not groups:
             mark_seen(root, reviewed)
+            print("Terminé : aucune nouvelle photo similaire à trier.")
             QMessageBox.information(None, "Tri photos", "Terminé : aucune nouvelle photo similaire à trier.")
             return
         window = Sorter(root, groups, reviewed)

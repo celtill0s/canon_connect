@@ -109,8 +109,10 @@ def test_sort(root):
         window.go(1)
         assert not trashed and not window.finished  # refus : rien ne part
     with (mock.patch.object(tri, "trash", lambda _, files: trashed.extend(files) or []),
+          mock.patch.object(QMessageBox, "information") as summary,
           mock.patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes)):
         window.go(1)
+    assert "2 fichier(s) déplacé(s)" in summary.call_args.args[2]
     assert {f.name for f in trashed} == {"A.JPG", "A.CR3"}
     assert tri.similar_groups(root, nothing) == ([], [])  # déjà trié : ne revient pas
 
