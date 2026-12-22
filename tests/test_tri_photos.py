@@ -171,6 +171,41 @@ def test_tab(root):
     window.close()
 
 
+def test_rename(root):
+    photos = root / "Photos"
+    for name in ("Voyage/JPG/20261205/A.JPG", "Voyage/CR3/20261205/A.CR3", "Voyage/JPG/20261206/B.JPG"):
+        (photos / name).parent.mkdir(parents=True, exist_ok=True)
+        (photos / name).write_bytes(b"x")
+    (photos / "Voyage" / tri.SEEN).write_text("JPG/20261205/A.JPG\nJPG/20261206/B.JPG\n")
+    window = tri.Browser(photos, photos / "Voyage", photos)
+    window.show()
+    window.toggle()  # marque A
+
+    def rename(folder, name):
+        items = window.tree.findItems("", tri.Qt.MatchFlag.MatchContains | tri.Qt.MatchFlag.MatchRecursive)
+        window.tree.setCurrentItem(next(i for i in items if i.text(0).startswith(folder + " ")))
+        with (mock.patch.object(tri.QInputDialog, "getText", return_value=(name, True)),
+              mock.patch.object(QMessageBox, "warning") as warning):
+            window.rename()
+        return not warning.called
+
+    assert rename("20261205", "Kyoto")
+    assert (photos / "Voyage/JPG/Kyoto/A.JPG").exists() and (photos / "Voyage/CR3/Kyoto/A.CR3").exists()
+    assert window.folder() == photos / "Voyage/CR3/Kyoto" and len(window.shown[0]) == 2
+    assert window.rejected == {photos / "Voyage/JPG/Kyoto/A.JPG"}
+    assert tri.read_lines(photos / "Voyage" / tri.SEEN) == {"JPG/Kyoto/A.JPG", "JPG/20261206/B.JPG"}
+    for folder, name in (("Kyoto", "20261206"), ("Kyoto", "a/b"), ("Kyoto", "trash"), ("Kyoto", ""), ("JPG", "x")):
+        assert not rename(folder, name)
+    assert (photos / "Voyage/JPG/Kyoto/A.JPG").exists()
+    assert rename("Voyage", "Japon 2026")  # dossier ouvert lui-même
+    assert window.top == photos / "Japon 2026" and len(window.photos) == 2
+    window.rejected.clear()
+    window.close()
+    window = tri.Browser(photos, photos, photos)
+    assert not rename("Photos", "Autre") and photos.exists()
+    window.close()
+
+
 def test_open_subfolder(root):
     """Ouvrir seulement Bateau/JPG : le CR3 de Bateau/RAW part quand même."""
     photos = root / "Photos"
@@ -366,7 +401,8 @@ def test_progress():
 
 app = QApplication([])
 app.setQuitOnLastWindowClosed(False)
-for test in (test_import, test_run_import, test_docker_limit, test_browser, test_pairs, test_tab, test_open_subfolder, test_choose_folder, test_main,
+for test in (test_import, test_run_import, test_docker_limit, test_browser, test_pairs, test_tab,
+             test_rename, test_open_subfolder, test_choose_folder, test_main,
              test_sort, test_steps, test_unreadable, test_trash):
     with tempfile.TemporaryDirectory() as tmp:
         test(Path(tmp))

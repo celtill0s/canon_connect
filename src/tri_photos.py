@@ -14,9 +14,10 @@ from pathlib import Path
 
 from PyQt6.QtCore import QEventLoop, QPointF, QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QImage, QImageIOHandler, QImageReader, QKeySequence, QPainter, QPixmap, QShortcut
-from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGraphicsScene, QGraphicsView, QGridLayout, QHBoxLayout, QLabel,
-                             QListWidget, QListWidgetItem, QMessageBox, QProgressDialog, QPushButton, QSplitter,
-                             QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGraphicsScene, QGraphicsView,
+                             QGridLayout, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMessageBox,
+                             QProgressDialog, QPushButton, QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem,
+                             QVBoxLayout, QWidget)
 
 RAW = {"cr3", "cr2", "crw", "dng", "nef", "arw", "raf", "orf", "rw2"}
 JPG = {"jpg", "jpeg", "hif", "heic"}
@@ -236,6 +237,57 @@ def trash(root, files):
     return failed
 
 
+TWIN_NAMES = ("jpg", "raw", "cr3")
+
+
+def place(folder, root):
+    """Identique pour deux dossiers jumeaux : Bateau/JPG et Bateau/RAW."""
+    return tuple("*" if d.lower() in TWIN_NAMES else d for d in folder.relative_to(root).parts)
+
+
+def moved(path, renamed):
+    """path après les renommages {ancien dossier: nouveau dossier}."""
+    for old, new in renamed.items():
+        if path == old or old in path.parents:
+            return new / path.relative_to(old)
+    return path
+
+
+def rename_folder(root, folder, name, photos):
+    """Renomme folder et ses jumeaux (JPG/x et CR3/x). Renvoie {ancien: nouveau}, ou lève ValueError."""
+    if folder == photos or folder in photos.parents:
+        raise ValueError("Ce dossier est le dossier principal du programme : il ne peut pas être renommé ici.")
+    if folder.name.lower() in TWIN_NAMES:
+        raise ValueError("Les dossiers JPG, CR3 et RAW gardent leur nom : il sert à relier les paires.")
+    if not name or "/" in name or name.startswith(".") or name.lower() in (*TWIN_NAMES, "trash"):
+        raise ValueError(f"Nom impossible : « {name} ».")
+    twins = [folder]
+    if folder != root:
+        for parent, dirs, _ in os.walk(root):
+            dirs[:] = [d for d in dirs if d != "trash" and not d.startswith(".")]
+            twins += [Path(parent, d) for d in dirs
+                      if Path(parent, d) != folder and place(Path(parent, d), root) == place(folder, root)]
+    renamed = {old: old.with_name(name) for old in twins}
+    for new in renamed.values():
+        if new.exists():
+            raise ValueError(f"Existe déjà : {new}")
+    done = []
+    try:
+        for old, new in renamed.items():
+            old.rename(new)
+            done.append((old, new))
+    except OSError as e:
+        for old, new in done:  # ne pas laisser une paire à moitié renommée
+            new.rename(old)
+        raise ValueError(f"Renommage impossible : {e.strerror}") from e
+    # Sans cela, les photos déjà triées seraient proposées à nouveau.
+    for base in folder.parents:
+        if (base / SEEN).exists():
+            lines = (str(moved(base / n, renamed).relative_to(base)) for n in read_lines(base / SEEN))
+            (base / SEEN).write_text("".join(f"{n}\n" for n in sorted(lines)))
+    return renamed
+
+
 def scan(root):
     """Toutes les photos sous root, hors trash : [[jpg, raw] ou [fichier]], triées par chemin."""
     groups = {}
@@ -243,10 +295,10 @@ def scan(root):
         dirs[:] = [d for d in dirs if d != "trash" and not d.startswith(".")]
         folder = Path(folder)
         # Bateau/JPG/A.JPG et Bateau/RAW/A.CR3 sont la même photo.
-        place = tuple("*" if d.lower() in ("jpg", "raw", "cr3") else d for d in folder.relative_to(root).parts)
+        where = place(folder, root)
         for name in names:
             if kind(name) in ("JPG", "CR3") and not name.startswith("."):
-                groups.setdefault((place, Path(name).stem), []).append(folder / name)
+                groups.setdefault((where, Path(name).stem), []).append(folder / name)
     photos = []
     for files in groups.values():
         files.sort(key=lambda f: (kind(f) != "JPG", str(f)))
@@ -262,7 +314,7 @@ def scan_root(folder, photos):
     if folder == photos or photos in folder.parents:
         return photos
     for parent in reversed([folder, *folder.parents]):  # ouvrir X/JPG doit trouver X/CR3
-        if parent.name.lower() in ("jpg", "raw", "cr3"):
+        if parent.name.lower() in TWIN_NAMES:
             return parent.parent
     return folder
 
@@ -652,9 +704,10 @@ class Browser(QWidget):
     """Dossiers à gauche, vignettes ou photo en grand à droite."""
     loaded = pyqtSignal(int, str, QImage)
 
-    def __init__(self, root, top):
-        """top : dossier affiché ; root : dossier plus large où chercher les jumeaux."""
+    def __init__(self, root, top, main=None):
+        """top : dossier affiché ; root : plus large, pour trouver les jumeaux ; main : dossier principal."""
         super().__init__()
+        self.main = main or root
         self.root, self.top, self.rejected = root, top, set()
         self.rescan()
         self.shown, self.wanted, self.generation = [], set(), 0
@@ -680,7 +733,15 @@ class Browser(QWidget):
         self.pages.addWidget(self.grid)
         self.pages.addWidget(self.view)
         splitter = QSplitter()
-        splitter.addWidget(self.tree)
+        rename = QPushButton("Renommer le dossier (R)", focusPolicy=Qt.FocusPolicy.NoFocus)
+        rename.clicked.connect(lambda _: self.rename())
+        QShortcut(QKeySequence("R"), self, self.rename)
+        left = QWidget()
+        column = QVBoxLayout(left)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.addWidget(self.tree)
+        column.addWidget(rename)
+        splitter.addWidget(left)
         splitter.addWidget(self.pages)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([280, 1020])
@@ -739,6 +800,24 @@ class Browser(QWidget):
 
     def folder(self):
         return Path(self.tree.currentItem().data(0, Qt.ItemDataRole.UserRole))
+
+    def rename(self):
+        folder = self.folder()
+        name, accepted = QInputDialog.getText(self, "Renommer le dossier", "Nouveau nom :", text=folder.name)
+        name = name.strip()
+        if not accepted or name == folder.name:
+            return
+        try:
+            renamed = rename_folder(self.root, folder, name, self.main)
+        except ValueError as e:
+            QMessageBox.warning(self, "Renommer le dossier", str(e))
+            return
+        self.root, self.top = moved(self.root, renamed), moved(self.top, renamed)
+        self.rejected = {moved(p, renamed) for p in self.rejected}
+        row = self.grid.currentRow()
+        self.rescan()
+        self.fill_tree(renamed[folder])
+        self.open_folder(row)
 
     def next_folder(self, step):
         """Dossier suivant dans l'ordre de l'arbre, en boucle, en gardant la vue en grand."""
@@ -1008,7 +1087,7 @@ def main():
                 return
             folder = choose_folder(root, dest or root, "Quel dossier ouvrir ?", status, "Ouvrir", retry=True)
         if folder:
-            show(app, Browser(scan_root(folder, root), folder))
+            show(app, Browser(scan_root(folder, root), folder, root))
     except Cancelled:
         pass
     except (OSError, CameraError, subprocess.TimeoutExpired) as e:
