@@ -286,6 +286,10 @@ def test_merge(root):
     assert files(root) == {"V2/JPG/A.JPG", "V2/CR3/A.CR3", "V2/JPG/B.JPG", "V2/JPG/C.JPG", "V2/JPG/D.JPG",
                            "V2/MP4/F.MP4", "V2/notes.txt", "Autre/D.JPG"}
     assert not (root / "V2/VIDEO").exists()
+    # Les photos déjà jetées restent dans trash, même si elles portent le même nom.
+    reset("V1/JPG/A.JPG", "V1/trash/JPG/Z.JPG", "V2/JPG/B.JPG", "V2/trash/JPG/Z.JPG")
+    merge("V1", "V2", "V3")
+    assert files(root) == {"V3/JPG/A.JPG", "V3/JPG/B.JPG", "V3/trash/V1/JPG/Z.JPG", "V3/trash/V2/JPG/Z.JPG"}
     reset("V2/JPG/1/B.JPG", "V2/JPG/3/C.JPG", "Autre/D.JPG")
     for a, b, name in (("V2", "V2/JPG/1", "x"), ("V2", "V2", "x"), ("V2/JPG", "Autre", "x"), ("V2", "Autre", "trash"),
                        ("V2/JPG/1", "V2/JPG/3", "JPG")):
@@ -368,8 +372,13 @@ def test_open_subfolder(root):
                  "Ailleurs/JPG/20261222/C.JPG", "Ailleurs/CR3/20261222/C.CR3"):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_bytes(b"x")
-    for folder, base, names in ((photos / "Bateau/JPG", photos, {"A.JPG", "A.CR3"}),
-                                (root / "Ailleurs/JPG/20261222", root / "Ailleurs", {"C.JPG", "C.CR3"})):
+    for name in ("JPG/D.JPG", "CR3/D.CR3"):
+        (photos / "Voyage" / name).parent.mkdir(parents=True)
+        (photos / "Voyage" / name).write_bytes(b"x")
+    for folder, base, opened, names in (
+            (photos / "Bateau/JPG", photos, photos / "Bateau", {"A.JPG", "A.CR3"}),
+            (photos / "Voyage", photos, photos / "Voyage", {"D.JPG", "D.CR3"}),
+            (root / "Ailleurs/JPG/20261222", root / "Ailleurs", root / "Ailleurs", {"C.JPG", "C.CR3"})):
         assert tri.scan_root(folder, photos) == base
         window = tri.Browser(base, folder)
         window.show()
@@ -378,7 +387,8 @@ def test_open_subfolder(root):
         with (mock.patch.object(QMessageBox, "information"),
               mock.patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes)):
             window.discard()
-        assert {f.name for f in (base / "trash").rglob("*.*")} == names and not window.shown
+        assert {f.name for f in (opened / "trash").rglob("*.*")} == names and not window.shown
+        assert not (photos / "trash").exists()
         window.close()
     assert (photos / "Japon/B.JPG").exists()
     assert tri.scan_root(root / "Vacances", photos) == root / "Vacances"

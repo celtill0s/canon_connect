@@ -345,7 +345,13 @@ def gather(root, folders, name, photos):
     moves, state = {}, []
     origins = {}  # nom de photo -> photos d'origine : une seule, sinon mauvaise paire
     for source in sources:
-        found = [Path(folder, n) for folder, _, names in os.walk(source) for n in names]
+        found = []
+        for f in [Path(folder, n) for folder, _, names in os.walk(source) for n in names]:
+            parts = f.relative_to(source).parts
+            if "trash" in parts[:-1]:  # déjà jeté : ne pas le remettre parmi les photos
+                moves[f] = target.joinpath("trash", source.name, *(d for d in parts if d != "trash"))
+            else:
+                found.append(f)
         for f in sorted(found, key=lambda f: kind(f) != "CR3"):  # A.xmp suit A.CR3 plutôt que A.JPG
             if kind(f) != "autres":
                 for g in [f, *companions(f)]:
@@ -399,13 +405,19 @@ def scan(root):
 
 
 def scan_root(folder, photos):
-    """Dossier à analyser pour trouver les jumeaux de folder, et où mettre trash."""
+    """Dossier à analyser pour trouver les jumeaux de folder."""
     if folder == photos or photos in folder.parents:
         return photos
     for parent in reversed([folder, *folder.parents]):  # ouvrir X/JPG doit trouver X/CR3
         if parent.name.lower() in TWIN_NAMES:
             return parent.parent
     return folder
+
+
+def trash_root(root, folder):
+    """Où créer trash : dans folder, le dossier ouvert. Pour X/JPG, dans X, qui contient aussi le jumeau X/CR3."""
+    index = type_index(root, folder)
+    return folder if index is None else root.joinpath(*folder.relative_to(root).parts[:index])
 
 
 def companions(file):
@@ -1134,7 +1146,7 @@ class Browser(QWidget):
 
     def discard(self):
         photos = [p for p in self.photos if p[0] in self.rejected]
-        if not photos or discard(self, self.root, photos) is None:
+        if not photos or discard(self, trash_root(self.root, self.top), photos) is None:
             return
         self.rejected = set()
         self.rescan()
@@ -1261,7 +1273,7 @@ def sort_new(app, root, photos):
     if not groups:
         mark_seen(root, reviewed)
         return True
-    window = Sorter(root, groups, reviewed, scan_root(root, photos))
+    window = Sorter(root, groups, reviewed, trash_root(scan_root(root, photos), root))
     show(app, window)
     return window.finished
 
