@@ -10,14 +10,16 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from itertools import combinations
 from pathlib import Path
 
-from PyQt6.QtCore import QEventLoop, QPointF, QSize, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import QEventLoop, QPoint, QPointF, QSize, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtDBus import QDBusConnection, QDBusMessage, QDBusUnixFileDescriptor
 from PyQt6.QtGui import QColor, QIcon, QImage, QImageIOHandler, QImageReader, QKeySequence, QPainter, QPixmap, QShortcut
-from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGraphicsScene, QGraphicsView,
-                             QGridLayout, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMessageBox,
-                             QProgressDialog, QPushButton, QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem,
-                             QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
+                             QGraphicsScene, QGraphicsView, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+                             QListWidget, QListWidgetItem, QMenu, QMenuBar, QMessageBox, QProgressDialog, QPushButton,
+                             QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 RAW = {"cr3", "cr2", "crw", "dng", "nef", "arw", "raf", "orf", "rw2"}
 JPG = {"jpg", "jpeg", "hif", "heic"}
@@ -253,38 +255,131 @@ def moved(path, renamed):
     return path
 
 
-def rename_folder(root, folder, name, photos):
-    """Renomme folder et ses jumeaux (JPG/x et CR3/x). Renvoie {ancien: nouveau}, ou lève ValueError."""
-    if folder == photos or folder in photos.parents:
-        raise ValueError("Ce dossier est le dossier principal du programme : il ne peut pas être renommé ici.")
-    if folder.name.lower() in TWIN_NAMES:
-        raise ValueError("Les dossiers JPG, CR3 et RAW gardent leur nom : il sert à relier les paires.")
+def subfolders(root):
+    for parent, dirs, _ in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d != "trash" and not d.startswith("."))
+        yield from (Path(parent, d) for d in dirs)
+
+
+def twin_folders(root, folder):
+    """folder, puis ses jumeaux : JPG/x et CR3/x."""
+    if folder == root:
+        return [folder]
+    return [folder] + [d for d in subfolders(root) if d != folder and place(d, root) == place(folder, root)]
+
+
+def check_names(folders, name, photos):
+    for folder in folders:
+        if folder == photos or folder in photos.parents:
+            raise ValueError("Le dossier principal du programme ne peut être ni renommé ni fusionné ici.")
+        if folder.name.lower() in TWIN_NAMES:
+            raise ValueError("Les dossiers JPG, CR3 et RAW gardent leur nom : il sert à relier les paires.")
     if not name or "/" in name or name.startswith(".") or name.lower() in (*TWIN_NAMES, "trash"):
         raise ValueError(f"Nom impossible : « {name} ».")
-    twins = [folder]
-    if folder != root:
-        for parent, dirs, _ in os.walk(root):
-            dirs[:] = [d for d in dirs if d != "trash" and not d.startswith(".")]
-            twins += [Path(parent, d) for d in dirs
-                      if Path(parent, d) != folder and place(Path(parent, d), root) == place(folder, root)]
-    renamed = {old: old.with_name(name) for old in twins}
-    for new in renamed.values():
-        if new.exists():
-            raise ValueError(f"Existe déjà : {new}")
+
+
+def move_all(moves):
+    """Renomme chaque (ancien, nouveau). En cas d'erreur, remet tout en place."""
     done = []
     try:
-        for old, new in renamed.items():
+        for old, new in moves:
+            new.parent.mkdir(parents=True, exist_ok=True)
             old.rename(new)
             done.append((old, new))
     except OSError as e:
-        for old, new in done:  # ne pas laisser une paire à moitié renommée
+        for old, new in reversed(done):
             new.rename(old)
-        raise ValueError(f"Renommage impossible : {e.strerror}") from e
-    # Sans cela, les photos déjà triées seraient proposées à nouveau.
-    for base in folder.parents:
+        raise ValueError(f"Déplacement impossible : {e.strerror}. Rien n'a été changé.") from e
+
+
+def update_seen(renamed):
+    """Sans cela, les photos déjà triées seraient proposées à nouveau."""
+    for base in {parent for old in renamed for parent in old.parents}:
         if (base / SEEN).exists():
-            lines = (str(moved(base / n, renamed).relative_to(base)) for n in read_lines(base / SEEN))
+            paths = (moved(base / n, renamed) for n in read_lines(base / SEEN))
+            lines = {str(p.relative_to(base)) for p in paths if base in p.parents}
             (base / SEEN).write_text("".join(f"{n}\n" for n in sorted(lines)))
+
+
+def rename_folder(root, folder, name, photos):
+    """Renomme folder et ses jumeaux. Renvoie {ancien: nouveau}, ou lève ValueError."""
+    check_names([folder], name, photos)
+    renamed = {old: old.with_name(name) for old in twin_folders(root, folder)}
+    for new in renamed.values():
+        if new.exists():
+            raise ValueError(f"Existe déjà : {new}")
+    move_all(renamed.items())
+    update_seen(renamed)
+    return renamed
+
+
+def merge_folders(root, folders, name, photos):
+    """Réunit folders, avec leurs jumeaux, dans un dossier name à côté du premier.
+    Renvoie {ancien: nouveau}, ou lève ValueError sans rien changer."""
+    check_names(folders, name, photos)
+    groups = [twin_folders(root, folder) for folder in folders]
+    for one, other in combinations(groups, 2):
+        for a in one:
+            for b in other:
+                if a == b or a in b.parents or b in a.parents:
+                    raise ValueError("Certains de ces dossiers sont déjà liés ou contenus l'un dans l'autre.")
+    first, firsts = folders[0], groups[0]
+
+    def side(folder):
+        """(position, nom) du premier dossier JPG/CR3/RAW du chemin."""
+        return next(((i, d) for i, d in enumerate(folder.relative_to(root).parts) if d.lower() in TWIN_NAMES), None)
+
+    renamed = {a: a.with_name(name) for a in firsts}
+    for b in (folder for group in groups[1:] for folder in group):
+        target = first.with_name(name)
+        if side(b) and side(first):  # JPG/b va avec JPG/a, et CR3/b avec CR3/a ou RAW/a
+            is_jpg = side(b)[1].lower() == "jpg"
+            same = [a for a in firsts if (side(a)[1].lower() == "jpg") == is_jpg]
+            if same:
+                target = same[0].with_name(name)
+            else:
+                parts = list(target.relative_to(root).parts)
+                parts[side(first)[0]] = side(b)[1]
+                target = root.joinpath(*parts)
+        renamed[b] = target
+    for new in renamed.values():
+        if new.exists() and new not in renamed:
+            raise ValueError(f"Existe déjà : {new}")
+
+    moves, stems, seen = [], [set() for _ in groups], {}
+    for old, new in renamed.items():
+        for folder, _, names in os.walk(old):
+            for n in names:
+                source = Path(folder, n)
+                dest = new / source.relative_to(old)
+                if source == old / SEEN:
+                    seen.setdefault(new, []).append(source)
+                    continue
+                moves.append((source, dest))
+                if kind(n) in ("JPG", "CR3"):
+                    stems[next(i for i, g in enumerate(groups) if old in g)].add((place(dest.parent, root), dest.stem))
+    same_name = set().union(*(a & b for a, b in combinations(stems, 2)))
+    if same_name:
+        example = ", ".join(sorted(stem for _, stem in same_name)[:5])
+        raise ValueError(f"{len(same_name)} photo(s) portent le même nom dans plusieurs dossiers ({example}). "
+                         "Fusion refusée pour ne rien écraser ni mélanger.")
+    if len({dest for _, dest in moves}) < len(moves):
+        raise ValueError("Des fichiers portent le même nom dans plusieurs dossiers. Fusion refusée.")
+
+    move_all([(old, new) for old, new in moves if old != new])
+    for new, files in seen.items():
+        lines = set().union(*map(read_lines, files))
+        for f in files:
+            f.unlink()
+        (new / SEEN).write_text("".join(f"{n}\n" for n in sorted(lines)))
+    update_seen(renamed)
+    for old, new in renamed.items():
+        if old != new:
+            for folder, _, _ in os.walk(old, topdown=False):
+                try:
+                    os.rmdir(folder)  # n'efface que les dossiers vides
+                except OSError:
+                    pass
     return renamed
 
 
@@ -377,14 +472,19 @@ def with_progress(text, work):
 STYLE = """
 QWidget { background: #181818; color: #e6e6e6; font-size: 14px; }
 QPushButton { background: #303030; border: 1px solid #484848; border-radius: 6px; padding: 9px 12px; }
-QPushButton:disabled { color: #707070; }
 QPushButton:hover { background: #404040; }
-QPushButton:checked { background: #1f5f99; }
-QPushButton#reject { background: #7a2424; }
-QPushButton#next { background: #1f6b3a; }
+QMenuBar { background: #262626; }
+QMenuBar::item { padding: 6px 12px; }
+QMenuBar::item:selected, QMenu::item:selected { background: #1f5f99; }
+QMenu { background: #262626; border: 1px solid #484848; }
+QMenu::item { padding: 7px 24px; }
+QLineEdit, QComboBox { background: #262626; border: 1px solid #484848; padding: 6px; }
 QListWidget, QTreeWidget { border: none; }
 QTreeWidget::item { padding: 5px; }
 QTreeWidget::item:selected { background: #1f5f99; color: white; }
+QListWidget::indicator { width: 16px; height: 16px; border: 1px solid #888; }
+QListWidget::indicator:checked { background: #3d9be9; }
+QPushButton:disabled { color: #707070; }
 QListWidget::item { padding: 4px; border-radius: 6px; }
 QListWidget::item:selected { background: #1f5f99; color: white; }
 """
@@ -408,10 +508,63 @@ def discard(parent, root, photos):
     return failed
 
 
+def options_menu(window, entries):
+    """Menu « Options » : pose les raccourcis et les liste. entries : (texte, touches affichées, touches, action)."""
+    bar = QMenuBar(window)
+    bar.setNativeMenuBar(False)
+    menu = bar.addMenu("Options (O)")
+    for text, shown, keys, action in entries:
+        item = menu.addAction(f"{text}\t{shown}")  # après la tabulation : simple affichage
+        if action:
+            item.triggered.connect(lambda _, action=action: action())
+        else:
+            item.setEnabled(False)
+        for key in keys:
+            QShortcut(QKeySequence(key), window, action)
+    QShortcut(QKeySequence("O"), window, lambda: bar.setActiveAction(menu.menuAction()))
+    window.layout().setMenuBar(bar)
+
+
+def open_with(parent, path):
+    """Fenêtre « Ouvrir avec… » du bureau (KDE ou GNOME), par le portail XDG."""
+    call = QDBusMessage.createMethodCall("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+                                         "org.freedesktop.portal.OpenURI", "OpenFile")
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except OSError as e:
+        QMessageBox.warning(parent, "Éditer la photo", f"{path.name} : {e.strerror}")
+        return
+    try:
+        call.setArguments(["", QDBusUnixFileDescriptor(fd), {"ask": True, "writable": True}])
+        reply = QDBusConnection.sessionBus().call(call, timeout=10000)
+    finally:
+        os.close(fd)  # QDBusUnixFileDescriptor garde sa propre copie
+    if reply.type() == QDBusMessage.MessageType.ErrorMessage:
+        QMessageBox.warning(parent, "Éditer la photo", "Impossible d'ouvrir une application du bureau"
+                            + (" depuis Docker. Lance le programme sans Docker (voir README)."
+                               if "PICTURES" in os.environ else f" : {reply.errorMessage()}"))
+
+
+def photo_menu(parent, photo, position):
+    """Menu du clic droit : le JPG et le RAW s'éditent séparément."""
+    menu = QMenu(parent)
+    for f in photo:
+        text = "Éditer la photo…" if len(photo) == 1 else f"Éditer le {f.suffix[1:].upper()}…"
+        menu.addAction(text).triggered.connect(lambda _, f=f: open_with(parent, f))
+    menu.exec(position)
+
+
+def list_menu(widget, photos, position):
+    row = widget.indexAt(position).row()
+    if row >= 0:
+        photo_menu(widget.window(), photos[row], widget.viewport().mapToGlobal(position))
+
+
 class PhotoView(QGraphicsView):
     """Une photo : molette pour zoomer, glisser pour se déplacer, double-clic pour 100 %."""
     selected = pyqtSignal()
     moved = pyqtSignal()
+    menu_wanted = pyqtSignal(QPoint)
 
     def __init__(self):
         super().__init__(frameShape=QFrame.Shape.NoFrame, focusPolicy=Qt.FocusPolicy.NoFocus,
@@ -501,6 +654,9 @@ class PhotoView(QGraphicsView):
         if event.buttons() & Qt.MouseButton.LeftButton and not self.fitted:
             self.moved.emit()
 
+    def contextMenuEvent(self, event):
+        self.menu_wanted.emit(event.globalPos())
+
     def mouseDoubleClickEvent(self, event):
         self.toggle_full_size()
 
@@ -515,7 +671,7 @@ class Sorter(QWidget):
         super().__init__()
         self.trash_root = trash_root or root
         self.root, self.groups, self.reviewed = root, groups, reviewed
-        self.index, self.rejected, self.finished = 0, set(), False
+        self.index, self.rejected, self.finished, self.compare = 0, set(), False, False
         self.setWindowTitle("Tri photos")
         self.setStyleSheet(STYLE)
         self.resize(1300, 900)
@@ -527,45 +683,35 @@ class Sorter(QWidget):
             view.hide()
             view.selected.connect(lambda i=i: self.strip.setCurrentRow(self.first_shown() + i))
             view.moved.connect(lambda view=view: self.follow(view))
+            view.menu_wanted.connect(lambda at, i=i: photo_menu(self, self.shown()[i], at))
             grid.addWidget(view, i // 2, i % 2)
         self.strip = QListWidget(viewMode=QListWidget.ViewMode.IconMode, movement=QListWidget.Movement.Static,
                                  iconSize=QSize(150, 100))
         self.strip.setWrapping(False)
         self.strip.setFixedHeight(155)
         self.strip.currentRowChanged.connect(self.show_photos)
-
-        buttons = QHBoxLayout()
-        for name, text, key, action in (
-                ("previous", "◀ Précédent (P)", "P", lambda: self.go(-1)),
-                ("compare", "Comparer (C)", "C", self.toggle_compare),
-                ("zoom", "Zoom 100 % (Z)", "Z", self.zoom),
-                ("fullscreen", "Plein écran (F)", "F", self.toggle_fullscreen),
-                ("only", "Garder seulement celle-ci (S)", "S", self.keep_only),
-                ("reject", "Garder / jeter (Espace)", "Space", self.toggle),
-                ("reject", "Tout jeter (T)", "T", self.reject_all),
-                ("next", "Groupe suivant (Entrée) ▶", "Return", lambda: self.go(1))):
-            button = QPushButton(text, objectName=name, focusPolicy=Qt.FocusPolicy.NoFocus)
-            button.clicked.connect(lambda _, action=action: action())
-            QShortcut(QKeySequence(key), self, action)
-            buttons.addWidget(button)
-            if name == "compare":
-                button.setCheckable(True)
-                self.compare = button
-            if name == "only":
-                self.only = button
-            if name == "next":
-                self.next = button
-        QShortcut(QKeySequence("Enter"), self, lambda: self.go(1))
-        QShortcut(QKeySequence("Escape"), self, lambda: self.isFullScreen() and self.toggle_fullscreen())
-        self.compare.clicked.disconnect()
-        self.compare.toggled.connect(lambda _: self.show_photos())
+        self.strip.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.strip.customContextMenuRequested.connect(lambda at: list_menu(self.strip, self.group, at))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 6, 8, 8)
         layout.addWidget(self.title)
         layout.addLayout(grid, 1)
         layout.addWidget(self.strip)
-        layout.addLayout(buttons)
+        options_menu(self, (
+            ("Groupe suivant", "Entrée", ("Return", "Enter"), lambda: self.go(1)),
+            ("Groupe précédent", "P", ("P",), lambda: self.go(-1)),
+            ("Photo précédente / suivante", "← →", (), None),
+            ("Garder / jeter la photo", "Espace", ("Space",), self.toggle),
+            ("Garder seulement celle-ci (étape 1)", "S", ("S",), self.keep_only),
+            ("Tout jeter / tout garder dans le groupe", "T", ("T",), self.reject_all),
+            ("Comparer jusqu'à 4 photos", "C", ("C",), self.toggle_compare),
+            ("Zoom 100 %", "Z ou double-clic", ("Z",), self.zoom),
+            ("Zoomer, se déplacer", "Molette, glisser", (), None),
+            ("Éditer avec une application", "Clic droit", (), None),
+            ("Plein écran", "F", ("F",), self.toggle_fullscreen),
+            ("Quitter le plein écran", "Échap", ("Escape",),
+             lambda: self.isFullScreen() and self.toggle_fullscreen())))
         self.show_group()
 
     @property
@@ -582,24 +728,16 @@ class Sorter(QWidget):
         self.strip.setCurrentRow(0)
         self.strip.blockSignals(False)
         self.strip.setFocus()
-        similar = self.groups[self.index][0]
-        self.only.setEnabled(similar)
-        if self.index + 1 == len(self.groups):
-            self.next.setText("Terminer (Entrée) ✔")
-        elif similar and not self.groups[self.index + 1][0]:
-            self.next.setText("Passer à l'étape 2 (Entrée) ▶")
-        else:
-            self.next.setText("Groupe suivant (Entrée) ▶")
         for view in self.views:  # nouveau groupe : revenir à la photo entière
             view.fit()
         self.show_photos()
 
     def first_shown(self):
         row = max(0, self.strip.currentRow())
-        return row // 4 * 4 if self.compare.isChecked() else row
+        return row // 4 * 4 if self.compare else row
 
     def shown(self):
-        count = 4 if self.compare.isChecked() else 1
+        count = 4 if self.compare else 1
         return self.group[self.first_shown():self.first_shown() + count]
 
     def show_photos(self, _=None):
@@ -629,7 +767,7 @@ class Sorter(QWidget):
         current = self.group[max(0, self.strip.currentRow())]
         for view, photo in zip(self.views, self.shown()):
             view.badge.setVisible(photo[0] in self.rejected)
-            border = "#3d9be9" if self.compare.isChecked() and photo is current else "#181818"
+            border = "#3d9be9" if self.compare and photo is current else "#181818"
             view.setStyleSheet(f"PhotoView {{ border: 3px solid {border}; }}")
         kept = sum(p[0] not in self.rejected for p in self.group)
         taken = datetime.fromtimestamp(current[0].stat().st_mtime).strftime("%d/%m/%Y %H:%M:%S")
@@ -637,9 +775,15 @@ class Sorter(QWidget):
         first = sum(s for s, _ in self.groups)  # nombre de groupes de l'étape 1
         step, number, total = (("Étape 1 : doublons", self.index + 1, first) if similar else
                                ("Étape 2 : autres photos", self.index + 1 - first, len(self.groups) - first))
+        after = "groupe suivant"
+        if self.index + 1 == len(self.groups):
+            after = "terminer"
+        elif similar and not self.groups[self.index + 1][0]:
+            after = "passer à l'étape 2"
         self.title.setText(f"<b>{step}, groupe {number} / {total}</b> &nbsp;·&nbsp; {current[0].stem}"
                            f"{' + RAW' if len(current) > 1 else ''} &nbsp;·&nbsp; {taken} &nbsp;·&nbsp; "
-                           f"{kept} gardée(s) sur {len(self.group)} &nbsp;·&nbsp; {len(self.rejected)} à jeter au total")
+                           f"{kept} gardée(s) sur {len(self.group)} &nbsp;·&nbsp; {len(self.rejected)} à jeter au total &nbsp;·&nbsp; "
+                           f"<b>Entrée : {after}</b>")
 
     def follow(self, source):
         for view in self.views:
@@ -647,7 +791,8 @@ class Sorter(QWidget):
                 view.set_position(source.position())
 
     def toggle_compare(self):
-        self.compare.toggle()
+        self.compare = not self.compare
+        self.show_photos()
 
     def toggle_fullscreen(self):
         if self.isFullScreen():
@@ -728,48 +873,40 @@ class Browser(QWidget):
         self.grid.itemDoubleClicked.connect(lambda _: self.toggle_view())
         self.grid.currentRowChanged.connect(self.show_current)
         self.grid.verticalScrollBar().valueChanged.connect(lambda _: self.load_visible())
+        self.grid.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.grid.customContextMenuRequested.connect(lambda at: list_menu(self.grid, self.shown, at))
         self.view = PhotoView()
+        self.view.menu_wanted.connect(lambda at: photo_menu(self, self.shown[self.grid.currentRow()], at))
         self.pages = QStackedWidget()
         self.pages.addWidget(self.grid)
         self.pages.addWidget(self.view)
         splitter = QSplitter()
-        rename = QPushButton("Renommer le dossier (R)", focusPolicy=Qt.FocusPolicy.NoFocus)
-        rename.clicked.connect(lambda _: self.rename())
-        QShortcut(QKeySequence("R"), self, self.rename)
-        left = QWidget()
-        column = QVBoxLayout(left)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.addWidget(self.tree)
-        column.addWidget(rename)
-        splitter.addWidget(left)
+        splitter.addWidget(self.tree)
         splitter.addWidget(self.pages)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([280, 1020])
-
-        buttons = QHBoxLayout()
-        for name, text, key, action in (
-                ("previous", "◀ (←)", "Left", lambda: self.step(-1)),
-                ("following", "▶ (→)", "Right", lambda: self.step(1)),
-                ("big", "Voir en grand / vignettes (Entrée)", "Return", self.toggle_view),
-                ("zoom", "Zoom 100 % (Z)", "Z", self.zoom),
-                ("fullscreen", "Plein écran (F)", "F", self.toggle_fullscreen),
-                ("mark", "Garder / jeter (Espace)", "Space", self.toggle),
-                ("reject", "", "Delete", self.discard)):
-            button = QPushButton(text, objectName=name, focusPolicy=Qt.FocusPolicy.NoFocus)
-            button.clicked.connect(lambda _, action=action: action())
-            QShortcut(QKeySequence(key), self, action)
-            buttons.addWidget(button)
-        self.discard_button = button
-        QShortcut(QKeySequence("Enter"), self, self.toggle_view)
-        QShortcut(QKeySequence("Escape"), self, self.back)
-        QShortcut(QKeySequence("Tab"), self, lambda: self.next_folder(1))
-        QShortcut(QKeySequence("Shift+Tab"), self, lambda: self.next_folder(-1))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 6, 8, 8)
         layout.addWidget(self.title)
         layout.addWidget(splitter, 1)
-        layout.addLayout(buttons)
+        options_menu(self, (
+            ("Photo précédente", "←", ("Left",), lambda: self.step(-1)),
+            ("Photo suivante", "→", ("Right",), lambda: self.step(1)),
+            ("Voir en grand / vignettes", "Entrée ou double-clic", ("Return", "Enter"), self.toggle_view),
+            ("Zoom 100 % (en grand)", "Z", ("Z",), self.zoom),
+            ("Zoomer, se déplacer (en grand)", "Molette, glisser", (), None),
+            ("Éditer avec une application", "Clic droit", (), None),
+            ("Actualiser après une édition", "F5", ("F5",), self.reload),
+            ("Plein écran", "F", ("F",), self.toggle_fullscreen),
+            ("Retour", "Échap", ("Escape",), self.back),
+            ("Dossier suivant", "Tab", ("Tab",), lambda: self.next_folder(1)),
+            ("Dossier précédent", "Maj+Tab", ("Shift+Tab",), lambda: self.next_folder(-1)),
+            ("Renommer le dossier", "R", ("R",), self.rename),
+            ("Fusionner avec d'autres dossiers", "M", ("M",), self.merge),
+            ("Garder / jeter la sélection", "Espace", ("Space",), self.toggle),
+            ("Sélectionner plusieurs photos", "Ctrl ou Maj + clic", (), None),
+            ("Déplacer les photos marquées dans trash", "Suppr", ("Delete",), self.discard)))
         self.fill_tree(top)
 
     def rescan(self):
@@ -812,12 +949,75 @@ class Browser(QWidget):
         except ValueError as e:
             QMessageBox.warning(self, "Renommer le dossier", str(e))
             return
+        self.follow_folders(renamed, renamed[folder])
+
+    def mergeable(self, folder):
+        """{nom affiché: dossier} fusionnable avec folder, sans répéter les jumeaux JPG/CR3."""
+        own, result = place(folder, self.root), {}
+        for d in subfolders(self.top):
+            where = place(d, self.root)
+            if (d.name.lower() not in TWIN_NAMES and where != own
+                    and where[:len(own)] != own and own[:len(where)] != where):
+                shown = [part for part in place(d, self.top) if part != "*"]
+                result.setdefault(" / ".join(shown), d)
+        return result
+
+    def merge(self):
+        folder = self.folder()
+        choices = self.mergeable(folder)
+        if folder.name.lower() in TWIN_NAMES or folder == self.top or not choices:
+            QMessageBox.warning(self, "Fusionner", "Sélectionne à gauche un sous-dossier à fusionner, autre que JPG, "
+                                "CR3 ou RAW. Il faut au moins deux sous-dossiers.")
+            return
+        dialog = QDialog(self, windowTitle="Fusionner des dossiers")
+        others, name = QListWidget(), QLineEdit(placeholderText="obligatoire")
+        for text in choices:
+            item = QListWidgetItem(text)
+            item.setCheckState(Qt.CheckState.Unchecked)
+            others.addItem(item)
+        buttons = QDialogButtonBox()
+        merge = buttons.addButton("Fusionner", QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.addButton("Annuler", QDialogButtonBox.ButtonRole.RejectRole)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+
+        def checked():
+            items = (others.item(i) for i in range(others.count()))
+            return [choices[item.text()] for item in items if item.checkState() == Qt.CheckState.Checked]
+
+        def update():
+            merge.setEnabled(bool(checked() and name.text().strip()))
+
+        others.itemChanged.connect(update)
+        name.textChanged.connect(update)
+        update()
+        form = QFormLayout(dialog)
+        form.addRow("Fusionner :", QLabel(folder.name))
+        form.addRow("avec (cocher) :", others)
+        form.addRow("Nom du dossier final :", name)
+        form.addRow(QLabel("Les dossiers JPG et CR3 correspondants suivent. La fusion ne peut pas être annulée."))
+        form.addRow(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            renamed = merge_folders(self.root, [folder, *checked()], name.text().strip(), self.main)
+        except ValueError as e:
+            QMessageBox.warning(self, "Fusionner", str(e))
+            return
+        self.follow_folders(renamed, renamed[folder])
+
+    def follow_folders(self, renamed, selected):
+        """Met la fenêtre à jour après un renommage ou une fusion."""
         self.root, self.top = moved(self.root, renamed), moved(self.top, renamed)
         self.rejected = {moved(p, renamed) for p in self.rejected}
-        row = self.grid.currentRow()
         self.rescan()
-        self.fill_tree(renamed[folder])
-        self.open_folder(row)
+        self.fill_tree(selected)
+
+    def reload(self):
+        self.rescan()
+        self.rejected &= {p[0] for p in self.photos}
+        self.view.path = None  # relire aussi la photo en grand
+        self.fill_tree(self.folder())
 
     def next_folder(self, step):
         """Dossier suivant dans l'ordre de l'arbre, en boucle, en gardant la vue en grand."""
@@ -882,10 +1082,9 @@ class Browser(QWidget):
                 item.setIcon(icon)
         row = self.grid.currentRow()
         current = f" &nbsp;·&nbsp; {self.shown[row][0].relative_to(self.root)}" if row >= 0 else ""
-        self.title.setText(f"<b>{len(self.shown)} photo(s)</b>{current}")
+        marked = f" &nbsp;·&nbsp; <b>{len(self.rejected)} marquée(s), Suppr : les jeter</b>" if self.rejected else ""
+        self.title.setText(f"<b>{len(self.shown)} photo(s)</b>{current}{marked}")
         self.view.badge.setVisible(row >= 0 and self.shown[row][0] in self.rejected)
-        self.discard_button.setText(f"Supprimer les {len(self.rejected)} marquée(s) (Suppr)")
-        self.discard_button.setEnabled(bool(self.rejected))
 
     def show_current(self, _=None):
         row = self.grid.currentRow()

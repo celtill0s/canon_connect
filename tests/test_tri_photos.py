@@ -158,6 +158,11 @@ def test_tab(root):
     window.activateWindow()
     QApplication.processEvents()
 
+    QTest.keyClick(window, tri.Qt.Key.Key_Space)
+    assert len(window.rejected) == 1 and "1 marquée(s)" in window.title.text()
+    QTest.keyClick(window, tri.Qt.Key.Key_Space)
+    assert not window.rejected
+
     def press(key, modifier=tri.Qt.KeyboardModifier.NoModifier):
         QTest.keyClick(QApplication.focusWidget() or window, key, modifier)
         return window.folder().name
@@ -203,6 +208,150 @@ def test_rename(root):
     window.close()
     window = tri.Browser(photos, photos, photos)
     assert not rename("Photos", "Autre") and photos.exists()
+    window.close()
+
+
+def test_edit(root):
+    for name in ("V/JPG/A.JPG", "V/CR3/A.CR3", "V/JPG/B.JPG"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(b"x")
+    window = tri.Browser(root, root, root)
+    window.show()
+    QApplication.processEvents()
+
+    def choose(index, expected):
+        menu = QApplication.activePopupWidget()
+        assert [a.text() for a in menu.actions()] == expected
+        menu.actions()[index].trigger()
+        menu.close()
+
+    with mock.patch.object(tri, "open_with") as opened:
+        for row, index, expected, name in ((0, 1, ["Éditer le JPG…", "Éditer le CR3…"], "A.CR3"),
+                                           (1, 0, ["Éditer la photo…"], "B.JPG")):
+            tri.QTimer.singleShot(200, lambda: choose(index, expected))
+            at = window.grid.visualItemRect(window.grid.item(row)).center()
+            window.grid.customContextMenuRequested.emit(at)
+            assert opened.call_args.args[1].name == name
+    (root / "V/JPG/C.JPG").write_bytes(b"x")
+    window.reload()
+    assert len(window.shown) == 3
+    window.close()
+
+
+def files(root):
+    return {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()}
+
+
+def test_merge(root):
+    def reset(*names):
+        for p in sorted(root.rglob("*"), reverse=True):
+            p.rmdir() if p.is_dir() else p.unlink()
+        for name in names:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(name)
+
+    def merge(a, b, name):
+        return tri.merge_folders(root, [root / a, root / b], name, root)
+
+    def refused(a, b, name):
+        before = {f: (root / f).read_text() for f in files(root)}
+        try:
+            merge(a, b, name)
+        except ValueError:
+            assert before == {f: (root / f).read_text() for f in files(root)}  # rien n'a bougé
+            return True
+        return False
+
+    # Deux jours, dont un sans CR3 au départ : chaque côté va avec le sien.
+    reset("V/JPG/1/A.JPG", "V/JPG/2/B.JPG", "V/CR3/2/B.CR3", "V/CR3/2/B.xmp")
+    (root / "V" / tri.SEEN).write_text("JPG/1/A.JPG\nJPG/2/B.JPG\n")
+    merge("V/JPG/1", "V/JPG/2", "Kyoto")
+    assert files(root) == {"V/JPG/Kyoto/A.JPG", "V/JPG/Kyoto/B.JPG", "V/CR3/Kyoto/B.CR3", "V/CR3/Kyoto/B.xmp",
+                           f"V/{tri.SEEN}"}
+    assert tri.read_lines(root / "V" / tri.SEEN) == {"JPG/Kyoto/A.JPG", "JPG/Kyoto/B.JPG"}
+    assert not (root / "V/JPG/1").exists() and not (root / "V/CR3/2").exists()
+    # Même nom de photo : refus, même si un seul côté se recoupe (mauvaise paire sinon).
+    reset("V/JPG/1/A.JPG", "V/JPG/2/A.JPG")
+    assert refused("V/JPG/1", "V/JPG/2", "x")
+    reset("V/JPG/1/A.JPG", "V/CR3/2/A.CR3")
+    assert refused("V/JPG/1", "V/CR3/2", "x")
+    # Dossiers entiers, en gardant le nom du second ; les historiques de tri sont réunis.
+    reset("V1/JPG/1/A.JPG", "V2/JPG/1/B.JPG", "V2/JPG/3/C.JPG", "Autre/D.JPG")
+    (root / "V1" / tri.SEEN).write_text("JPG/1/A.JPG\n")
+    (root / "V2" / tri.SEEN).write_text("JPG/1/B.JPG\n")
+    merge("V1", "V2", "V2")
+    assert files(root) == {"V2/JPG/1/A.JPG", "V2/JPG/1/B.JPG", "V2/JPG/3/C.JPG", "Autre/D.JPG", f"V2/{tri.SEEN}"}
+    assert tri.read_lines(root / "V2" / tri.SEEN) == {"JPG/1/A.JPG", "JPG/1/B.JPG"}
+    for a, b, name in (("V2", "V2/JPG/1", "x"), ("V2", "V2", "x"), ("V2/JPG", "Autre", "x"), ("V2", "Autre", "trash"),
+                       ("V2/JPG/1", "V2/JPG/3", "JPG")):
+        assert refused(a, b, name)
+    reset("V/JPG/1/A.JPG", "V/JPG/2/B.JPG", "V/JPG/3/C.JPG")
+    assert refused("V/JPG/1", "V/JPG/2", "3")  # troisième dossier déjà là
+    # Trois dossiers d'un coup ; un doublon entre le 2e et le 3e bloque tout.
+    trio = [root / f"V/JPG/{i}" for i in "123"]
+    reset("V/JPG/1/A.JPG", "V/JPG/2/B.JPG", "V/JPG/3/B.JPG")
+    before = files(root)
+    try:
+        tri.merge_folders(root, trio, "x", root)
+        raise AssertionError("doublon accepté")
+    except ValueError:
+        assert files(root) == before
+    reset("V/JPG/1/A.JPG", "V/JPG/2/B.JPG", "V/JPG/3/C.JPG", "V/CR3/3/C.CR3")
+    tri.merge_folders(root, trio, "x", root)
+    assert files(root) == {"V/JPG/x/A.JPG", "V/JPG/x/B.JPG", "V/JPG/x/C.JPG", "V/CR3/x/C.CR3"}
+    reset("V/JPG/1/A.JPG", "V/JPG/2/B.JPG", "V/JPG/3/C.JPG")
+    # Panne au milieu : tout revient en place.
+    real, calls = Path.rename, []
+
+    def broken(self, target):
+        calls.append(self)
+        if len(calls) == 2:
+            raise OSError(28, "disque plein")
+        return real(self, target)
+
+    with mock.patch.object(Path, "rename", broken):
+        assert refused("V/JPG/1", "V/JPG/2", "x")
+
+
+def test_merge_window(root):
+    for name in ("V/JPG/1/A.JPG", "V/CR3/1/A.CR3", "V/JPG/2/B.JPG", "V/CR3/2/B.CR3"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(b"x")
+    window = tri.Browser(root, root / "V", root)
+    window.show()
+    window.next_folder(2)
+    assert window.folder() == root / "V/CR3/1" and list(window.mergeable(window.folder())) == ["2"]
+    window.toggle()
+
+    def accept():
+        dialog = QApplication.activeModalWidget()
+        button = next(b for b in dialog.findChildren(tri.QPushButton) if b.text() == "Fusionner")
+        name = dialog.findChild(tri.QLineEdit)
+        assert name.text() == "" and not button.isEnabled()  # nom à choisir
+        name.setText("Kyoto")
+        assert not button.isEnabled()
+        dialog.findChild(tri.QListWidget).item(0).setCheckState(tri.Qt.CheckState.Checked)
+        assert button.isEnabled()
+        if len(sys.argv) > 1:
+            dialog.grab().save(sys.argv[1].replace(".png", "-fusion.png"))
+        dialog.accept()
+
+    tri.QTimer.singleShot(200, accept)
+    window.merge()
+    assert files(root) == {f"V/{side}/Kyoto/{n}" for side, n in (
+        ("JPG", "A.JPG"), ("CR3", "A.CR3"), ("JPG", "B.JPG"), ("CR3", "B.CR3"))}
+    assert window.folder() == root / "V/CR3/Kyoto" and [len(p) for p in window.shown] == [2, 2]
+    assert window.rejected == {root / "V/JPG/Kyoto/A.JPG"}
+    menu = window.findChild(tri.QMenuBar).actions()[0].menu()
+    texts = [a.text() for a in menu.actions()]
+    assert "Renommer le dossier\tR" in texts and "Fusionner avec d'autres dossiers\tM" in texts
+    if len(sys.argv) > 1:
+        menu.popup(window.mapToGlobal(window.rect().topLeft()))
+        QApplication.processEvents()
+        menu.grab().save(sys.argv[1].replace(".png", "-options.png"))
+        menu.close()
+        window.grab().save(sys.argv[1].replace(".png", "-barre.png"))
+    window.rejected.clear()
     window.close()
 
 
@@ -314,9 +463,9 @@ def test_sort(root):
     window.zoom()
     assert left.fitted and right.fitted
     window.toggle_compare()
-    assert "Étape 1" in window.title.text() and "étape 2" in window.next.text()
+    assert "Étape 1" in window.title.text() and "étape 2" in window.title.text()
     window.go(1)
-    assert "Étape 2" in window.title.text() and "Terminer" in window.next.text()
+    assert "Étape 2" in window.title.text() and "terminer" in window.title.text()
     if len(sys.argv) > 1:
         QApplication.processEvents()
         window.grab().save(sys.argv[1].replace(".png", "-etape2.png"))
@@ -402,7 +551,7 @@ def test_progress():
 app = QApplication([])
 app.setQuitOnLastWindowClosed(False)
 for test in (test_import, test_run_import, test_docker_limit, test_browser, test_pairs, test_tab,
-             test_rename, test_open_subfolder, test_choose_folder, test_main,
+             test_rename, test_edit, test_merge, test_merge_window, test_open_subfolder, test_choose_folder, test_main,
              test_sort, test_steps, test_unreadable, test_trash):
     with tempfile.TemporaryDirectory() as tmp:
         test(Path(tmp))
