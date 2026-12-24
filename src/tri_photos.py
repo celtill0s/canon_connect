@@ -20,14 +20,13 @@ from PyQt6.QtGui import QColor, QIcon, QImage, QImageIOHandler, QImageReader, QK
 from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
                              QGraphicsScene, QGraphicsView, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                              QListWidget, QListWidgetItem, QMenuBar, QMessageBox, QProgressDialog, QPushButton,
-                             QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                             QSizePolicy, QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 RAW = {"cr3", "cr2", "crw", "dng", "nef", "arw", "raf", "orf", "rw2"}
 JPG = {"jpg", "jpeg", "hif", "heic"}
 VIDEO = {"mp4", "mov", "crm"}
 IMPORTED = ".tri-photos-importes"
 SEEN = ".tri-photos-vus"
-PAGE = 20  # photos non similaires affichées à la fois
 GNOME = "GNOME" in os.environ.get("XDG_CURRENT_DESKTOP", "")  # sinon KDE
 # (écart maximal en secondes, bits différents admis sur 64), calibré sur 90 photos d'un R10
 SIMILAR = ((3, 26), (30, 18), (float("inf"), 10))
@@ -232,8 +231,7 @@ def alike(a, b):
 
 
 def review_groups(root, progress):
-    """[(similaires ?, photos)] : étape 1, tous les groupes similaires ; étape 2, les autres photos.
-    Une photo est [jpg, raw]."""
+    """Groupes de photos similaires, et toutes les photos analysées. Une photo est [jpg, raw]."""
     seen = read_lines(root / SEEN)
     days = [list(day.values()) for day in photos_by_day(root).values()
             if any(str(f[0].relative_to(root)) not in seen for f in day.values())]
@@ -254,10 +252,7 @@ def review_groups(root, progress):
                         break
                 else:
                     groups.append({"last": current, "photos": [photo]})
-            result += [(True, g["photos"]) for g in groups if len(g["photos"]) > 1]
-            others = [g["photos"][0] for g in groups if len(g["photos"]) == 1]
-            result += [(False, others[i:i + PAGE]) for i in range(0, len(others), PAGE)]
-    result.sort(key=lambda group: not group[0])  # tri stable : l'ordre des jours est gardé
+            result += [g["photos"] for g in groups if len(g["photos"]) > 1]
     return result, [str(f[0].relative_to(root)) for day in days for f in day]
 
 
@@ -714,18 +709,20 @@ class Sorter(QWidget):
         self.setStyleSheet(STYLE)
         self.resize(1300, 900)
 
-        self.title = QLabel()
+        self.title = QLabel(wordWrap=True)  # sinon sa longueur empêche de rétrécir la fenêtre
         self.views = [PhotoView() for _ in range(4)]
         grid = QGridLayout(spacing=6)
         for i, view in enumerate(self.views):
             view.hide()
+            view.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)  # cases égales
             view.selected.connect(lambda i=i: self.strip.setCurrentRow(self.first_shown() + i))
             view.moved.connect(lambda view=view: self.follow(view))
             grid.addWidget(view, i // 2, i % 2)
         self.strip = QListWidget(viewMode=QListWidget.ViewMode.IconMode, movement=QListWidget.Movement.Static,
                                  iconSize=QSize(150, 100))
         self.strip.setWrapping(False)
-        self.strip.setFixedHeight(155)
+        self.strip.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.strip.setFixedHeight(170)  # vignette, nom et barre horizontale
         self.strip.currentRowChanged.connect(self.show_photos)
 
         layout = QVBoxLayout(self)
@@ -738,7 +735,7 @@ class Sorter(QWidget):
             ("Groupe précédent", "P", ("P",), lambda: self.go(-1)),
             ("Photo précédente / suivante", "← →", (), None),
             ("Garder / jeter la photo", "Espace", ("Space",), self.toggle),
-            ("Garder seulement celle-ci (étape 1)", "S", ("S",), self.keep_only),
+            ("Garder seulement celle-ci", "S", ("S",), self.keep_only),
             ("Tout jeter / tout garder dans le groupe", "T", ("T",), self.reject_all),
             ("Comparer jusqu'à 4 photos", "C", ("C",), self.toggle_compare),
             ("Zoom 100 %", "Z ou double-clic", ("Z",), self.zoom),
@@ -750,7 +747,7 @@ class Sorter(QWidget):
 
     @property
     def group(self):
-        return self.groups[self.index][1]
+        return self.groups[self.index]
 
     def show_group(self):
         self.strip.blockSignals(True)
@@ -805,16 +802,8 @@ class Sorter(QWidget):
             view.setStyleSheet(f"PhotoView {{ border: 3px solid {border}; }}")
         kept = sum(p[0] not in self.rejected for p in self.group)
         taken = datetime.fromtimestamp(current[0].stat().st_mtime).strftime("%d/%m/%Y %H:%M:%S")
-        similar = self.groups[self.index][0]
-        first = sum(s for s, _ in self.groups)  # nombre de groupes de l'étape 1
-        step, number, total = (("Étape 1 : doublons", self.index + 1, first) if similar else
-                               ("Étape 2 : autres photos", self.index + 1 - first, len(self.groups) - first))
-        after = "groupe suivant"
-        if self.index + 1 == len(self.groups):
-            after = "terminer"
-        elif similar and not self.groups[self.index + 1][0]:
-            after = "passer à l'étape 2"
-        self.title.setText(f"<b>{step}, groupe {number} / {total}</b> &nbsp;·&nbsp; {current[0].stem}"
+        after = "terminer" if self.index + 1 == len(self.groups) else "groupe suivant"
+        self.title.setText(f"<b>Doublons, groupe {self.index + 1} / {len(self.groups)}</b> &nbsp;·&nbsp; {current[0].stem}"
                            f"{' + RAW' if len(current) > 1 else ''} &nbsp;·&nbsp; {taken} &nbsp;·&nbsp; "
                            f"{kept} gardée(s) sur {len(self.group)} &nbsp;·&nbsp; {len(self.rejected)} à jeter au total &nbsp;·&nbsp; "
                            f"<b>Entrée : {after}</b>")
@@ -829,10 +818,7 @@ class Sorter(QWidget):
         self.show_photos()
 
     def toggle_fullscreen(self):
-        if self.isFullScreen():
-            self.showMaximized()
-        else:
-            self.showFullScreen()
+        self.setWindowState(self.windowState() ^ Qt.WindowState.WindowFullScreen)  # garde l'état agrandi ou non
 
     def zoom(self):
         self.views[self.strip.currentRow() - self.first_shown()].toggle_full_size()
@@ -842,8 +828,6 @@ class Sorter(QWidget):
         self.refresh()
 
     def keep_only(self):
-        if not self.groups[self.index][0]:
-            return  # photos différentes : une seule touche jetterait toutes les autres
         chosen = self.group[self.strip.currentRow()][0]
         self.rejected |= {p[0] for p in self.group}
         self.rejected.discard(chosen)
@@ -863,7 +847,7 @@ class Sorter(QWidget):
             self.show_group()
 
     def finish(self):
-        photos = [photo for _, g in self.groups for photo in g if photo[0] in self.rejected]
+        photos = [photo for g in self.groups for photo in g if photo[0] in self.rejected]
         failed = discard(self, self.trash_root, photos)
         if failed is None:
             return
@@ -871,6 +855,10 @@ class Sorter(QWidget):
             mark_seen(self.root, self.reviewed)
         self.finished = True
         self.close()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        QTimer.singleShot(0, lambda: self.strip.scrollToItem(self.strip.currentItem()))  # après la mise en page
 
     def closeEvent(self, event):
         if not self.finished and self.rejected and QMessageBox.question(
@@ -1155,10 +1143,7 @@ class Browser(QWidget):
             self.view.toggle_full_size()
 
     def toggle_fullscreen(self):
-        if self.isFullScreen():
-            self.showMaximized()
-        else:
-            self.showFullScreen()
+        self.setWindowState(self.windowState() ^ Qt.WindowState.WindowFullScreen)  # garde l'état agrandi ou non
 
     def toggle(self):
         """Marque la photo en grand, ou toutes les vignettes sélectionnées."""
@@ -1345,7 +1330,7 @@ def show(app, window):
 
 
 def sort_new(app, root, photos):
-    """Trie les photos de root pas encore vues. Renvoie False si la fenêtre est fermée avant la fin."""
+    """Trie les doublons parmi les photos de root pas encore vues. Renvoie False si la fenêtre est fermée avant la fin."""
     groups, reviewed = with_progress("Analyse des photos…", lambda p: review_groups(root, p))
     if not groups:
         mark_seen(root, reviewed)
@@ -1366,7 +1351,8 @@ def main():
         if not root.is_dir():
             raise OSError(f"Dossier absent : {root}")
         if os.environ.get("SANS_IMPORT") == "1":
-            sort_new(app, root, root)
+            if sort_new(app, root, root):
+                show(app, Browser(root, root))
             return
         folder = "retry"
         while folder in ("retry", "clean"):

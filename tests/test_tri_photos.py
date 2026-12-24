@@ -89,7 +89,7 @@ SEA = [(0, 0, 1300, 200, "#f0d090"), (0, 400, 600, 400, "#103060"), (700, 300, 4
 
 
 def marked(window):
-    return [f for _, g in window.groups for photo in g if photo[0] in window.rejected for f in photo]
+    return [f for g in window.groups for photo in g if photo[0] in window.rejected for f in photo]
 
 
 def test_browser(root):
@@ -522,7 +522,7 @@ def test_sort(root):
     for name in ("A", "B", "C", "SEUL"):
         (root / f"CR3/20261222/{name}.CR3").write_bytes(b"raw")
     groups, reviewed = tri.review_groups(root, nothing)
-    assert [(similar, [p[0].stem for p in g]) for similar, g in groups] == [(True, ["A", "B"]), (False, ["C"])]
+    assert [[p[0].stem for p in g] for g in groups] == [["A", "B"]]  # C, sans doublon, n'est pas proposée
     window = tri.Sorter(root, groups, reviewed)
     window.show()
     window.reject_all()
@@ -549,20 +549,9 @@ def test_sort(root):
     window.zoom()
     assert left.fitted and right.fitted
     window.toggle_compare()
-    assert "Étape 1" in window.title.text() and "étape 2" in window.title.text()
-    window.go(1)
-    assert "Étape 2" in window.title.text() and "terminer" in window.title.text()
-    if len(sys.argv) > 1:
-        QApplication.processEvents()
-        window.grab().save(sys.argv[1].replace(".png", "-etape2.png"))
-    window.keep_only()  # sans effet hors des photos similaires
-    window.toggle()
-    assert {f.name for f in marked(window)} == {"A.JPG", "A.CR3", "C.JPG", "C.CR3"}
-    window.toggle()
-    window.go(-1)
+    assert "terminer" in window.title.text()
     window.strip.setCurrentRow(1)
     assert window.shown() == [window.group[1]] and not right.isVisible()
-    window.go(1)
     trashed = []
     with (mock.patch.object(tri, "trash", lambda _, files: trashed.extend(files) or []),
           mock.patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No)):
@@ -583,14 +572,45 @@ def test_steps(root):
         draw(root / f"JPG/{day}/B.JPG", HOUSE, 12, when=when)
         draw(root / f"JPG/{day}/C.JPG", SEA, when=when + 600)
     groups, _ = tri.review_groups(root, nothing)
-    assert [similar for similar, _ in groups] == [True, True, False, False]  # tous les doublons d'abord
+    assert [[p[0].stem for p in g] for g in groups] == [["A", "B"], ["A", "B"]]  # un groupe par jour, sans C
+
+
+def test_resize(root):
+    photos = [[root / f"JPG/1/{i}.JPG"] for i in range(14)]
+    for photo in photos:
+        draw(photo[0], HOUSE)
+    window = tri.Sorter(root, [photos, photos[:3]], [])
+    window.show()
+    window.resize(1900, 1000)
+    window.strip.setCurrentRow(13)
+    QTest.qWait(50)
+    window.resize(700, 700)
+    QTest.qWait(50)
+    assert window.width() == 700  # le titre ne bloque pas la largeur
+    strip = window.strip
+    visible = strip.viewport().rect().adjusted(0, 0, 1, 0)  # Qt s'arrête à 1 pixel du bord
+    assert visible.contains(strip.visualItemRect(strip.currentItem()))
+    assert strip.verticalScrollBar().maximum() == 0
+    window.go(1)
+    window.toggle_compare()
+    QTest.qWait(50)
+    sizes = [view.size() for view in window.views[:3]]
+    assert max(s.width() for s in sizes) - min(s.width() for s in sizes) <= 1
+    assert max(s.height() for s in sizes) - min(s.height() for s in sizes) <= 1
+    for maximized in (False, True):  # le plein écran rend la fenêtre comme avant
+        window.showMaximized() if maximized else window.showNormal()
+        window.toggle_fullscreen()
+        assert window.isFullScreen()
+        window.toggle_fullscreen()
+        assert not window.isFullScreen() and window.isMaximized() == maximized
+    window.close()
 
 
 def test_unreadable(root):
     good, bad = root / "JPG/1/A.JPG", root / "JPG/1/B.JPG"
     draw(good, HOUSE)
     bad.write_bytes(b"pas une image")
-    window = tri.Sorter(root, [(True, [[good], [bad]])], [])
+    window = tri.Sorter(root, [[[good], [bad]]], [])
     window.show()
     window.toggle_compare()
     window.zoom()
@@ -638,7 +658,7 @@ app = QApplication([])
 app.setQuitOnLastWindowClosed(False)
 for test in (test_import, test_run_import, test_clean_camera, test_docker_limit, test_browser, test_pairs, test_tab,
              test_rename, test_dates, test_reload, test_merge, test_merge_window, test_open_subfolder, test_choose_folder, test_main,
-             test_sort, test_steps, test_unreadable, test_trash):
+             test_sort, test_steps, test_resize, test_unreadable, test_trash):
     with tempfile.TemporaryDirectory() as tmp:
         test(Path(tmp))
 test_alike()

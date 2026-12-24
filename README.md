@@ -3,7 +3,7 @@
 Importe les photos d'un appareil Canon sous KDE ou GNOME, les range et aide à choisir parmi les photos similaires.
 
 1. Les nouveaux fichiers sont copiés dans `JPG/`, `CR3/` et `MP4/`, puis par jour. Rien n'est supprimé sur l'appareil, sauf avec « Supprimer de l'appareil… », qui demande confirmation et ne touche jamais une photo non importée.
-2. Une fenêtre propose le tri en deux étapes, avec zoom à 100 % : d'abord les photos similaires, puis toutes les autres.
+2. Une fenêtre propose le tri des photos similaires, avec zoom à 100 %. Les autres se trient ensuite dans la vue par dossiers.
 3. À la fin, après confirmation, les photos rejetées vont dans `trash/`, dans le dossier ouvert (ou celui choisi pour l'import), avec leur jumeau RAW. À vider soi-même.
 
 Écrit en Python avec PyQt6 et `libgphoto2`. Ni digiKam ni ExifTool.
@@ -63,7 +63,7 @@ Le menu « Options » en haut de la fenêtre (touche `O`) liste tous les raccour
 | Molette, glisser | zoomer, se déplacer |
 | F | plein écran (Échap pour sortir) |
 | Espace | garder / jeter |
-| S | garder seulement celle-ci (photos similaires) |
+| S | garder seulement celle-ci |
 | T | tout jeter dans ce groupe (second appui : tout garder) |
 | Z ou double-clic | zoom 100 % |
 | Entrée / P | groupe suivant / précédent |
