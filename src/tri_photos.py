@@ -10,17 +10,24 @@ import struct
 import subprocess
 import sys
 import threading
+import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from itertools import combinations
 from pathlib import Path
 
 from PyQt6.QtCore import QEventLoop, QPointF, QSize, Qt, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QColor, QIcon, QImage, QImageIOHandler, QImageReader, QKeySequence, QPainter, QPixmap, QShortcut
+from PyQt6.QtGui import (QColor, QFont, QIcon, QImage, QImageIOHandler, QImageReader, QKeySequence, QPainter,
+                         QPainterPath, QPixmap, QShortcut, QTransform)
 from PyQt6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
-                             QGraphicsScene, QGraphicsView, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-                             QListWidget, QListWidgetItem, QMenuBar, QMessageBox, QProgressDialog, QPushButton,
-                             QSizePolicy, QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                             QGraphicsColorizeEffect, QGraphicsScene, QGraphicsView, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
+                             QLineEdit, QListWidget, QListWidgetItem, QMenuBar, QMessageBox, QProgressDialog, QPushButton,
+                             QSizePolicy, QSlider, QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+try:
+    from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
+except ImportError:  # paquet à part : sans lui, tout marche sauf la lecture des vidéos
+    QMediaPlayer = None
 
 RAW = {"cr3", "cr2", "crw", "dng", "nef", "arw", "raf", "orf", "rw2"}
 JPG = {"jpg", "jpeg", "hif", "heic"}
@@ -214,6 +221,13 @@ def load(path, size=None):
     return reader.read()
 
 
+def video_thumbnail(path):
+    """Miniature JPEG que Canon place au début de ses MP4 ; image vide pour les autres vidéos."""
+    with path.open("rb") as f:
+        _, _, data = f.read(262144).partition(b"CNDA")
+    return QImage.fromData(data)
+
+
 def fingerprint(path):
     """Empreinte dHash de 64 bits, ou None si l'image est illisible."""
     image = load(path, 128)
@@ -359,7 +373,8 @@ def taken(photo):
 
 def dated_name(folders, name):
     """AAAAMMJJ_name, d'après la photo la plus ancienne. Sans date EXIF, name reste tel quel."""
-    dates = [d for folder in folders for photo in scan(folder) for f in photo if (d := taken(f))]
+    dates = [d for folder in folders for photo in scan(folder) for f in photo
+             if kind(f) != "MP4" and (d := taken(f))]
     if not dates:
         return name
     day = min(dates)[:10].replace(":", "")
@@ -450,7 +465,7 @@ def gather(root, folders, name, photos):
 
 
 def scan(root):
-    """Toutes les photos sous root, hors trash : [[jpg, raw] ou [fichier]], triées par chemin."""
+    """Toutes les photos et vidéos sous root, hors trash : [[jpg, raw] ou [fichier]], triées par chemin."""
     groups = {}
     for folder, dirs, names in os.walk(root):
         dirs[:] = [d for d in dirs if d != "trash" and not d.startswith(".")]
@@ -458,8 +473,8 @@ def scan(root):
         # Bateau/JPG/A.JPG et Bateau/RAW/A.CR3 sont la même photo.
         where = place(folder, root)
         for name in names:
-            if kind(name) in ("JPG", "CR3") and not name.startswith("."):
-                groups.setdefault((where, Path(name).stem), []).append(folder / name)
+            if kind(name) != "autres" and not name.startswith("."):
+                groups.setdefault((where, Path(name).stem, kind(name) == "MP4"), []).append(folder / name)
     photos = []
     for files in groups.values():
         files.sort(key=lambda f: (kind(f) != "JPG", str(f)))
@@ -597,6 +612,68 @@ def options_menu(window, entries):
     window.layout().setMenuBar(bar)
 
 
+class Terminated(QWidget):
+    """Bandeau rouge « TERMINATED » en travers de la photo, comme sur l'ordinateur de Syndrome (Les Indestructibles)."""
+    def __init__(self, view):
+        super().__init__(view)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)  # zoom et glisser restent possibles
+
+    def paintEvent(self, event):
+        view = self.parent()
+        photo = view.mapFromScene(view.sceneRect()).boundingRect().translated(view.viewport().pos())
+        photo &= view.viewport().geometry()  # photo zoomée : la partie visible
+        font = QFont("DejaVu Sans")  # la seule police de l'image Docker
+        font.setPixelSize(100)
+        font.setBold(True)
+        text = QPainterPath()
+        text.addText(0, 0, font, "TERMINATED")
+        text = QTransform.fromScale(1.35, 1).map(text)  # lettres larges, comme dans le film
+        box = text.boundingRect()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.translate(photo.x() + photo.width() / 2, photo.y() + photo.height() / 2)
+        scale = 0.94 * photo.width() / box.width()
+        painter.scale(scale, scale)
+        painter.translate(-box.center())
+        margin = box.width() * 0.03 / 0.94
+        painter.fillRect(box.adjusted(-margin, -margin * 0.8, margin, margin * 0.8), QColor("#ed2015"))
+        painter.fillPath(text, QColor("white"))
+
+
+class VideoFrames:
+    """Images d'une vidéo à partir de start (ms), décodées et réduites par ffmpeg dans un autre processus."""
+    RATE = 25
+
+    def __init__(self, path, start):
+        self.ready, self.room = deque(), threading.Semaphore(8)  # au plus 8 images d'avance
+        self.started = self.ended = self.closed = False
+        self.process = subprocess.Popen(
+            ["ffmpeg", "-v", "quiet", "-nostdin", "-ss", str(start / 1000), "-i", str(path), "-map", "0:v:0",
+             "-vf", "scale=1920:1920:force_original_aspect_ratio=decrease:flags=fast_bilinear",
+             "-r", str(self.RATE), "-c:v", "bmp", "-pix_fmt", "bgra", "-f", "image2pipe", "-"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, pipesize=1 << 20)
+        threading.Thread(target=self.read, args=(start,), daemon=True).start()
+
+    def read(self, start):
+        number, pipe = 0, self.process.stdout
+        while len(head := pipe.read(6)) == 6:  # en-tête BMP : « BM », puis la taille
+            image = QImage.fromData(head + pipe.read(int.from_bytes(head[2:], "little") - 6), "BMP")
+            self.room.acquire()
+            if self.closed:
+                break
+            self.ready.append((start + number * 1000 // self.RATE, image))
+            self.started = True
+            number += 1
+        self.started = self.ended = True
+        pipe.close()
+        self.process.wait()
+
+    def close(self):
+        self.closed = True
+        self.process.kill()
+        self.room.release()  # débloque read
+
+
 class PhotoView(QGraphicsView):
     """Une photo : molette pour zoomer, glisser pour se déplacer, double-clic pour 100 %."""
     selected = pyqtSignal()
@@ -611,15 +688,23 @@ class PhotoView(QGraphicsView):
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setScene(QGraphicsScene(self))
         self.path, self.item, self.fitted, self.sharp = None, None, True, False
-        self.badge = QLabel("JETÉE", self)
-        self.badge.setStyleSheet("background: #b02020; color: white; font-weight: bold; padding: 6px 12px;")
-        self.badge.move(12, 12)
+        self.badge = Terminated(self)
+        self.player, self.frames, self.shown_at, self.heard = None, None, 0, (0, 0)  # vidéo affichée
+        self.clock = QTimer(self, timeout=self.show_frame)
+        self.slider = QSlider(Qt.Orientation.Horizontal, self, focusPolicy=Qt.FocusPolicy.NoFocus, pageStep=5000)
+        self.slider.setAccessibleName("Position dans la vidéo")
+        self.slider.valueChanged.connect(lambda ms: self.player and self.player.setPosition(ms))
+        self.slider.hide()
 
     def show_photo(self, path):
         if path == self.path:
             return
+        self.close_video()
         self.path, self.item, self.sharp = path, None, False
         self.scene().clear()
+        if kind(path) == "MP4":
+            self.play(path)
+            return
         reader = QImageReader(str(path))
         size = reader.size()
         if reader.transformation().value & QImageIOHandler.Transformation.TransformationRotate90.value:
@@ -633,6 +718,86 @@ class PhotoView(QGraphicsView):
         self.item.setScale(size.width() / pixmap.width() if size.isValid() else 1)
         self.setSceneRect(self.item.sceneBoundingRect())
         self.fit()
+
+    def play(self, path):
+        if not QMediaPlayer or not shutil.which("ffmpeg"):
+            self.message("Lecture impossible : installer ffmpeg et python3-pyqt6.qtmultimedia")
+            return
+        self.sharp = True  # pas de pleine définition à charger au zoom
+        # Qt joue le son et donne l'heure ; ffmpeg fournit les images : Qt seul saccade en 4K sans GPU.
+        self.player = QMediaPlayer(self)
+        self.player.setAudioOutput(QAudioOutput(self.player))
+        self.player.durationChanged.connect(self.slider.setMaximum)
+        self.player.positionChanged.connect(self.set_time)
+        self.player.errorOccurred.connect(lambda _, text: self.message(f"Vidéo illisible : {text}"))
+        self.slider.show()
+        self.player.setSource(QUrl.fromLocalFile(str(path)))
+        self.frames, self.heard = VideoFrames(path, 0), (0, time.monotonic())
+        self.player.play()
+        self.clock.start(15)
+
+    def show_frame(self):
+        """Affiche l'image due à l'instant du son ; relance ffmpeg après un saut."""
+        now, image = self.player.position(), None
+        if now != self.heard[0]:
+            self.heard = now, time.monotonic()
+        elif self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            # Qt ne donne l'heure que 20 fois par seconde : compléter, sans dépasser si le son s'arrête.
+            now += min(100, int(1000 * (time.monotonic() - self.heard[1])))
+        while self.frames.ready and self.frames.ready[0][0] <= now:
+            self.shown_at, image = self.frames.ready.popleft()
+            self.frames.room.release()
+        if image:
+            pixmap = QPixmap.fromImage(image)
+            if self.item:
+                self.item.setPixmap(pixmap)
+            else:
+                self.item = self.scene().addPixmap(pixmap)
+                self.item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+                self.setSceneRect(self.item.boundingRect())
+                self.fit()
+        elif self.frames.started and (now < self.shown_at - 100 or not self.frames.ended and now > self.shown_at + 1000):
+            self.frames.close()
+            self.frames, self.shown_at = VideoFrames(self.path, now), now
+
+    def message(self, text):
+        self.scene().addText(text).setDefaultTextColor(QColor("white"))
+        self.setSceneRect(self.scene().itemsBoundingRect())
+        self.fit()
+
+    def set_time(self, ms):
+        if not self.slider.isSliderDown():
+            self.slider.blockSignals(True)  # suivre la lecture sans la déplacer
+            self.slider.setValue(ms)
+            self.slider.blockSignals(False)
+
+    def pause(self):
+        if self.player:
+            playing = self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+            if 0 < self.player.duration() <= self.player.position():  # finie : reprendre au début
+                self.player.setPosition(0)
+                playing = False
+            self.player.pause() if playing else self.player.play()
+
+    def close_video(self):
+        if self.player:
+            player, self.player, self.path = self.player, None, None  # path : relire si on y revient
+            self.clock.stop()
+            self.frames.close()
+            self.shown_at = 0
+            player.stop()
+            player.deleteLater()
+            self.slider.hide()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.close_video()
+
+    def set_rejected(self, rejected):
+        """Photo jetée : en noir et blanc, sous le bandeau. Vidéo : bandeau seul, l'effet la ralentirait."""
+        self.badge.setVisible(rejected)
+        if self.item and not self.player:
+            self.item.setGraphicsEffect(QGraphicsColorizeEffect(color=QColor("black")) if rejected else None)
 
     def fit(self):
         self.fitted = True
@@ -695,6 +860,8 @@ class PhotoView(QGraphicsView):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self.badge.resize(self.size())
+        self.slider.setGeometry(12, self.height() - 36, self.width() - 24, 28)
         if self.fitted:
             self.fit()
 
@@ -791,13 +958,14 @@ class Sorter(QWidget):
                 painter = QPainter(pixmap)
                 painter.fillRect(pixmap.rect(), QColor(160, 0, 0, 150))
                 painter.end()
-            item.setText(("JETÉE " if photo[0] in self.rejected else "") + photo[0].stem)
+            item.setText(("TERMINATED " if photo[0] in self.rejected else "") + photo[0].stem)
             icon = QIcon(pixmap)
             icon.addPixmap(pixmap, QIcon.Mode.Selected)  # pas de voile bleu sur la photo choisie
             item.setIcon(icon)
+        self.strip.doItemsLayout()  # Qt garde sinon les places calculées sans image : vignettes superposées
         current = self.group[max(0, self.strip.currentRow())]
         for view, photo in zip(self.views, self.shown()):
-            view.badge.setVisible(photo[0] in self.rejected)
+            view.set_rejected(photo[0] in self.rejected)
             border = "#3d9be9" if self.compare and photo is current else "#181818"
             view.setStyleSheet(f"PhotoView {{ border: 3px solid {border}; }}")
         kept = sum(p[0] not in self.rejected for p in self.group)
@@ -913,6 +1081,7 @@ class Browser(QWidget):
             ("Photo précédente", "←", ("Left",), lambda: self.step(-1)),
             ("Photo suivante", "→", ("Right",), lambda: self.step(1)),
             ("Voir en grand / vignettes", "Entrée ou double-clic", ("Return", "Enter"), self.toggle_view),
+            ("Vidéo : lecture / pause", "P", ("P",), self.view.pause),
             ("Zoom 100 % (en grand)", "Z", ("Z",), self.zoom),
             ("Zoomer, se déplacer (en grand)", "Molette, glisser", (), None),
             ("Actualiser", "F5", ("F5",), self.reload),
@@ -1082,7 +1251,8 @@ class Browser(QWidget):
 
     def load_thumbnail(self, generation, path):
         if generation == self.generation:
-            self.loaded.emit(generation, str(path), load(path, 200))
+            image = video_thumbnail(path) if kind(path) == "MP4" else load(path, 200)
+            self.loaded.emit(generation, str(path), image)
 
     def set_thumbnail(self, generation, path, image):
         if generation != self.generation or image.isNull():
@@ -1095,7 +1265,8 @@ class Browser(QWidget):
         for row in range(len(self.shown)) if rows is None else rows:
             item, photo = self.grid.item(row), self.shown[row]
             rejected = photo[0] in self.rejected
-            item.setText(("JETÉE " if rejected else "") + photo[0].stem + (" + RAW" if len(photo) > 1 else ""))
+            item.setText(("TERMINATED " if rejected else "") + ("▶ " if kind(photo[0]) == "MP4" else "")
+                         + photo[0].stem + (" + RAW" if len(photo) > 1 else ""))
             pixmap = item.data(Qt.ItemDataRole.UserRole)
             if pixmap:
                 pixmap = QPixmap(pixmap)
@@ -1110,7 +1281,7 @@ class Browser(QWidget):
         current = f" &nbsp;·&nbsp; {self.shown[row][0].relative_to(self.root)}" if row >= 0 else ""
         marked = f" &nbsp;·&nbsp; <b>{len(self.rejected)} marquée(s), Suppr : les jeter</b>" if self.rejected else ""
         self.title.setText(f"<b>{len(self.shown)} photo(s)</b>{current}{marked}")
-        self.view.badge.setVisible(row >= 0 and self.shown[row][0] in self.rejected)
+        self.view.set_rejected(row >= 0 and self.shown[row][0] in self.rejected)
 
     def show_current(self, _=None):
         row = self.grid.currentRow()
@@ -1271,7 +1442,10 @@ def run_import(photos):
         camera.close()
     if refused:
         QMessageBox.warning(None, "Tri photos", f"{count} fichier(s) importé(s), {len(refused)} refusé(s) :\n"
-                            + "\n".join(refused[:20]))
+                            + "\n".join(refused[:20]) + "\n\nTu peux débrancher l'appareil.")
+    else:
+        QMessageBox.information(None, "Tri photos", f"Import terminé : {count} fichier(s) importé(s).\n"
+                                "Tu peux débrancher l'appareil.")
     if fresh and count:  # nouveau dossier : même règle de nom qu'au renommage
         try:
             dest, _ = rename_folder(dest.parent, dest, dest.name, photos)

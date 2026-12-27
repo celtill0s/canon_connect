@@ -14,6 +14,7 @@ services:
       QT_QPA_PLATFORM: wayland
       WAYLAND_DISPLAY: /tmp/wayland-0
       XDG_CURRENT_DESKTOP: ${XDG_CURRENT_DESKTOP:-KDE}
+      PULSE_SERVER: unix:/tmp/pulse-native  # son des vidéos
       PICTURES: ${PICTURES:-${HOME}/Pictures}
       PHOTOS: ${PHOTOS:-${HOME}/Pictures/Photos}
       SANS_IMPORT: ${SANS_IMPORT:-}  # 1 : trier sans l'appareil
@@ -24,6 +25,9 @@ services:
       - type: bind
         source: ${XDG_RUNTIME_DIR:?session graphique requise}/${WAYLAND_DISPLAY:?session Wayland requise}
         target: /tmp/wayland-0
+      - type: bind
+        source: ${XDG_RUNTIME_DIR}/pulse/native
+        target: /tmp/pulse-native
       - type: bind
         # Dossiers ouvrables, au même chemin que sur le PC. Doit contenir PHOTOS.
         source: ${PICTURES:-${HOME}/Pictures}

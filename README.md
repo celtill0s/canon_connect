@@ -67,6 +67,7 @@ Le menu « Options » en haut de la fenêtre (touche `O`) liste tous les raccour
 | T | tout jeter dans ce groupe (second appui : tout garder) |
 | Z ou double-clic | zoom 100 % |
 | Entrée / P | groupe suivant / précédent |
+| P (vue des dossiers) | vidéo : lecture / pause |
 
 Au lancement : 1. recherche de l'appareil et, s'il a de nouvelles photos, choix du dossier d'import, copie et tri ;
 2. choix du dossier à ouvrir ; 3. vue du dossier et de ses sous-dossiers : `Entrée` ou double-clic pour voir en grand, `Tab` / `Maj+Tab` pour passer au dossier suivant / précédent, `R` pour renommer le dossier, `M` pour le fusionner avec d'autres sous un nouveau nom (résultat : `NOM/JPG`, `NOM/CR3`, `NOM/MP4` ; la date de la plus ancienne photo est ajoutée devant : `AAAAMMJJ_NOM`, comme pour un import dans un nouveau dossier), `F5` pour actualiser, `Espace` pour marquer, `Suppr` pour déplacer les photos marquées dans `trash/`.
@@ -74,6 +75,9 @@ Le JPG et le CR3 d'une même photo partent ensemble, avec leurs réglages `.xmp`
 
 Pour trier un dossier déjà importé (contenant `JPG/` et `CR3/`) sans l'appareil : `SANS_IMPORT=1 tri-photos DOSSIER`,
 ou `SANS_IMPORT=1 PHOTOS=DOSSIER docker compose up` (dossier contenu dans `PICTURES`).
+
+Les vidéos MP4 (▶) se lisent dans la vue des dossiers, avec le son ; la barre en bas de l'image permet d'avancer. Sans Docker, il faut
+`sudo apt install ffmpeg python3-pyqt6.qtmultimedia`. Aucun GPU n'est nécessaire.
 
 Sous GNOME, les HEIC et les RAW sans JPG sont importés mais peuvent manquer au tri, faute de module pour les afficher.
 

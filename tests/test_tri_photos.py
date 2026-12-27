@@ -1,5 +1,7 @@
 """python3 tests/test_tri_photos.py"""
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -12,7 +14,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import tri_photos as tri
-from PyQt6.QtCore import QRect
+from PyQt6.QtCore import QPoint, QRect, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox, QTreeView
@@ -66,10 +68,18 @@ def test_run_import(root):
     camera = FakeCamera({"A.JPG": b"jpg"})
     camera.close = nothing
     with (mock.patch.object(tri, "connect", lambda: camera),
+          mock.patch.object(QMessageBox, "information") as unplug,
           mock.patch.object(tri, "choose_folder", side_effect=[None, dest]) as choose):
         assert tri.run_import(root)[0] is None and not tree(dest)  # annulé : rien n'est copié
         assert tri.run_import(root)[0] == dest and tree(dest) == {"JPG/A.JPG"}
         assert tri.run_import(root)[0] is None and choose.call_count == 2  # rien de nouveau : pas de question
+        assert unplug.call_count == 1 and "débrancher" in unplug.call_args[0][2]  # seulement après une copie
+    camera.data["COUPE.CR3"] = b"incomplet"
+    with (mock.patch.object(tri, "connect", lambda: camera), mock.patch.object(tri, "choose_folder", return_value=dest),
+          mock.patch.object(QMessageBox, "information") as unplug, mock.patch.object(QMessageBox, "warning") as warning):
+        tri.run_import(root)
+    message = warning.call_args[0][2]
+    assert "COUPE.CR3" in message and "débrancher" in message and not unplug.called  # une seule fenêtre
 
 
 def draw(path, shapes, shift=0, when=1_700_000_000):
@@ -250,6 +260,7 @@ def test_dates(root):
         return 1, []
     (root / "Nouveau").mkdir()
     with (mock.patch.object(tri, "connect"), mock.patch.object(tri, "import_photos", fake_import),
+          mock.patch.object(QMessageBox, "information"),
           mock.patch.object(tri, "new_files", return_value=[("", "N.JPG", 1, 0, "k")]),
           mock.patch.object(tri, "choose_folder", side_effect=[root / "Nouveau", root / "V"])):
         assert tri.run_import(root)[0] == root / "20261201_Nouveau"
@@ -592,6 +603,12 @@ def test_resize(root):
     assert visible.contains(strip.visualItemRect(strip.currentItem()))
     assert strip.verticalScrollBar().maximum() == 0
     window.go(1)
+    QTest.qWait(50)
+    window.toggle()  # « TERMINATED » élargit la vignette
+    QTest.qWait(50)
+    rects = [strip.visualItemRect(strip.item(i)) for i in range(3)]
+    assert not rects[0].intersects(rects[1]) and not rects[1].intersects(rects[2])  # vignettes côte à côte
+    window.toggle()
     window.toggle_compare()
     QTest.qWait(50)
     sizes = [view.size() for view in window.views[:3]]
@@ -603,6 +620,118 @@ def test_resize(root):
         assert window.isFullScreen()
         window.toggle_fullscreen()
         assert not window.isFullScreen() and window.isMaximized() == maximized
+    window.close()
+
+
+def test_terminated(root):
+    photos = [[root / f"JPG/1/{name}.JPG"] for name in "AB"]
+    for photo in photos:
+        draw(photo[0], [])  # fond bleu uni
+    window = tri.Sorter(root, [photos], [])
+    window.show()
+    QTest.qWait(50)
+    view = window.views[0]
+
+    def red(part):
+        """Le rouge du bandeau est-il visible dans cette zone de la photo (fractions de sa taille) ?"""
+        image, (x, y, w, h) = view.grab().toImage(), part
+        area = QRect(int(x * image.width()), int(y * image.height()), int(w * image.width()), int(h * image.height()))
+        return any(image.pixelColor(i, j) == QColor("#ed2015") for i in range(area.left(), area.right(), 3)
+                   for j in range(area.top(), area.bottom(), 3))
+
+    def grey():
+        pixel = view.grab().toImage().pixelColor(view.width() // 2, view.height() // 4)
+        return pixel.red() == pixel.green() == pixel.blue()
+
+    everywhere, above, below = (0, 0, 1, 1), (0, 0, 1, .35), (0, .65, 1, .35)
+    assert not red(everywhere) and not grey()
+    window.toggle()
+    for size in ((1300, 900), (700, 700)):  # le bandeau suit la taille de la fenêtre
+        window.resize(*size)
+        QTest.qWait(50)
+        assert view.badge.size() == view.size()
+        assert red((.1, .4, .2, .2)) and red((.7, .4, .2, .2)) and not red(above) and not red(below)
+        assert grey()
+
+    # Souris envoyée à la fenêtre, pas à la vue : le bandeau ne doit pas l'intercepter.
+    handle, centre = window.windowHandle(), view.mapTo(window, view.rect().center())
+    QTest.mouseDClick(handle, Qt.MouseButton.LeftButton, pos=centre)
+    assert not view.fitted
+    before = view.position()
+    QTest.mousePress(handle, Qt.MouseButton.LeftButton, pos=centre)
+    QTest.mouseMove(handle, centre + QPoint(60, 40))
+    QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=centre + QPoint(60, 40))
+    assert view.position() != before
+
+    view.fit()
+    window.strip.setCurrentRow(1)
+    assert not red(everywhere)  # l'autre photo est gardée
+    window.toggle_compare()
+    QTest.qWait(50)
+    assert [v.badge.isVisible() for v in window.views[:2]] == [True, False]
+    window.strip.setCurrentRow(0)
+    window.toggle()
+    assert not red(everywhere) and not grey()  # gardée de nouveau : en couleurs
+    window.close()
+
+
+def test_video(root):
+    clip = root / "V/MP4/MVI_1.MP4"
+    clip.parent.mkdir(parents=True)
+    thumbnail = root / "V/JPG/A.JPG"
+    draw(thumbnail, HOUSE)
+    clip.write_bytes(b"....CNDA" + thumbnail.read_bytes())
+    assert not tri.video_thumbnail(clip).isNull()  # miniature des MP4 Canon
+    assert [[f.name for f in photo] for photo in tri.scan(root)] == [["A.JPG"], ["MVI_1.MP4"]]
+    if not tri.QMediaPlayer or not shutil.which("ffmpeg"):
+        print("Lecture vidéo non testée : ffmpeg ou QtMultimedia absent")
+        window = tri.Browser(root, root)
+        window.show()
+        window.step(1)
+        window.toggle_view()  # un message, pas de plantage
+        assert window.view.player is None
+        window.close()
+        return
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=640x360:r=25:d=3", "-c:v", "mpeg4",
+                    str(clip)], check=True)
+    window = tri.Browser(root, root)
+    window.show()
+    window.step(1)
+    window.toggle_view()
+    view = window.view
+
+    def wait(condition):
+        end = time.monotonic() + 10
+        while not condition():
+            assert time.monotonic() < end
+            QTest.qWait(10)
+
+    wait(lambda: view.shown_at > 200)
+    assert view.item and view.sceneRect().width() > view.sceneRect().height() and not view.slider.isHidden()
+    window.toggle()
+    assert not view.badge.isHidden()
+    window.toggle()
+    view.pause()
+    QTest.qWait(100)
+    paused = view.shown_at
+    QTest.qWait(200)
+    assert view.shown_at == paused
+    for ms in (2000, 0):  # saut en avant, puis en arrière
+        view.slider.setValue(ms)
+        wait(lambda: abs(view.shown_at - ms) < 100)
+    view.slider.setValue(2800)
+    view.pause()
+    wait(lambda: view.player.position() >= view.player.duration() or view.shown_at == 0)
+    view.pause()  # à la fin : repart du début
+    wait(lambda: view.shown_at < 1000)
+    process = view.frames.process
+    window.step(-1)  # photo voisine : ffmpeg s'arrête
+    assert view.player is None and view.slider.isHidden()
+    wait(lambda: process.poll() is not None)
+    window.step(1)
+    assert view.player
+    window.toggle_view()  # retour aux vignettes : plus de son
+    assert view.player is None
     window.close()
 
 
@@ -658,7 +787,7 @@ app = QApplication([])
 app.setQuitOnLastWindowClosed(False)
 for test in (test_import, test_run_import, test_clean_camera, test_docker_limit, test_browser, test_pairs, test_tab,
              test_rename, test_dates, test_reload, test_merge, test_merge_window, test_open_subfolder, test_choose_folder, test_main,
-             test_sort, test_steps, test_resize, test_unreadable, test_trash):
+             test_sort, test_steps, test_resize, test_terminated, test_video, test_unreadable, test_trash):
     with tempfile.TemporaryDirectory() as tmp:
         test(Path(tmp))
 test_alike()

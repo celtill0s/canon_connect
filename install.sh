@@ -7,6 +7,8 @@ data="${XDG_DATA_HOME:-$HOME/.local/share}"
 
 python3 -c 'import PyQt6.QtWidgets' 2>/dev/null ||
     { echo "Il manque PyQt6 : sudo apt install python3-pyqt6" >&2; exit 1; }
+{ python3 -c 'import PyQt6.QtMultimedia' && command -v ffmpeg; } >/dev/null 2>&1 ||
+    echo "Pour lire les vidéos : sudo apt install ffmpeg python3-pyqt6.qtmultimedia" >&2
 python3 -c 'import ctypes; ctypes.CDLL("libgphoto2.so.6")' 2>/dev/null ||
     { echo "Il manque libgphoto2 : sudo apt install gphoto2" >&2; exit 1; }
 
